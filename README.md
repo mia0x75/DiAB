@@ -26,3 +26,9 @@
 | 24 | LightCMS | v7.5.0 |
 | 25 | blocky | v0.37.0 |
 | 26 | WebAI2API | v0.7.0 |
+| 27 | Syncthing | v2.1.7 |
+| 28 | GoReplay | 1.3.3 |
+| 29 | RoadRunner | v3.3.2 |
+| 30 | Hexo | v4.3.2 |
+| 31 | brolly | v0.0.0 |
+| 32 | Paperly | v1.0.0 |

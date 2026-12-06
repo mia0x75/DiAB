@@ -1,9 +1,18 @@
 FROM alpine:latest AS builder
 ARG TARGETARCH
 ARG TARGETPLATFORM
+ARG SHA256_AMD64
+ARG SHA256_ARM64
 
 RUN apk add --no-cache ca-certificates wget \
-    && wget -O /paperly https://git.hbox.de5.net/mxu/paperly-docs/raw/branch/main/paperly-${TARGETARCH} \
+    && case "$TARGETARCH" in \
+         amd64) sum="$SHA256_AMD64" ;; \
+         arm64) sum="$SHA256_ARM64" ;; \
+         *) echo "unsupported arch: $TARGETARCH" >&2; exit 1 ;; \
+       esac \
+    && test -n "$sum" \
+    && wget -O /paperly "https://git.hbox.de5.net/mxu/paperly-docs/raw/branch/main/paperly-${TARGETARCH}" \
+    && echo "$sum  /paperly" | sha256sum -c - \
     && chmod +x /paperly
 
 FROM alpine:latest AS dist

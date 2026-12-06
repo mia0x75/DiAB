@@ -1,18 +1,21 @@
 name: "Auto Build vlmcsd"
 
-on:
-  repository_dispatch:
-    types: [Auto Build vlmcsd]
-
 env:
   DOCKER_REPO: 'vlmcsd'
   GITHUB_REPO: 'Wind4/vlmcsd'
   DOCKER_FILE: 'Dockerfile-vlmcsd'
   APP_NAME: 'vlmcsd'
 
+on:
+  repository_dispatch:
+    types: [Auto Build vlmcsd]
+
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
@@ -21,25 +24,23 @@ jobs:
     name: "process-dispatch"
     outputs:
       status: ${{ steps.check-repo-dispatch.outputs.status }}
+      version: ${{ steps.check-repo-dispatch.outputs.version }}
     steps:
       - id: check-repo-dispatch
+        env:
+          PAYLOAD_OWNER: ${{ github.event.client_payload.owner }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          LC_ALL: C
         run: |
-          EXPECTED_REPO="${{ env.GITHUB_REPO }}"
-          ACTUAL_REPO="${{ github.event.client_payload.owner }}/${{ github.event.client_payload.repo }}"
-
-          echo "[INFO] 期望的仓库名称: $EXPECTED_REPO"
-          echo "[INFO] 实际的仓库名称: $ACTUAL_REPO"
-          echo "[INFO] 事件载荷的属主: ${{ github.event.client_payload.owner }}"
-          echo "[INFO] 事件载荷的仓库: ${{ github.event.client_payload.repo }}"
-          echo "[INFO] 接受的完整载荷: ${{ toJSON(github.event.client_payload) }}"
-
-          if [ "$EXPECTED_REPO" = "$ACTUAL_REPO" ]; then
-            echo "[INFO] 仓库名称确认成功"
-            echo "status=success" >> $GITHUB_OUTPUT
-            echo "version=${{ github.event.client_payload.version }}" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REPO" == "$PAYLOAD_OWNER/$PAYLOAD_REPO" &&
+                "$PAYLOAD_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]]; then
+            echo "[INFO] 仓库名称和版本确认成功"
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "version=$PAYLOAD_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "[ERROR] 仓库名称确认失败"
-            echo "status=failure" >> $GITHUB_OUTPUT
+            echo "[ERROR] 仓库名称或版本无效"
+            echo "status=failure" >> "$GITHUB_OUTPUT"
           fi
 
   check-version:
@@ -47,6 +48,8 @@ jobs:
     if: ${{ needs.process-dispatch.outputs.status == 'success' }}
     runs-on: ubuntu-latest
     name: "check version"
+    env:
+      LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       commit: ${{ steps.get-version.outputs.commit }}
@@ -58,12 +61,14 @@ jobs:
 
       - name: check version
         id: get-version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          releases=$(wget -qO- --tries=3 "https://api.github.com/repos/${{ env.GITHUB_REPO }}/commits?per_page=2" | jq -r ".[].sha")
+          releases=$(gh api "repos/${GITHUB_REPO}/commits?per_page=2" --jq '.[].sha')
           hash=$(grep -vm1 '-' <<< "$releases")
           shorthash=$(echo $hash | head -c 7)
           DATE=$(date "+%Y/%m/%d")
-          COMMIT="Build ${{ env.APP_NAME }} git-$shorthash by Github Actions, $DATE"
+          COMMIT="Build ${APP_NAME} git-$shorthash by Github Actions, $DATE"
 
           echo "version=${shorthash}" >> $GITHUB_OUTPUT
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
@@ -72,7 +77,7 @@ jobs:
   create-release:
     needs: check-version
     runs-on: ubuntu-latest
-    name: "Create release"
+    name: "create release"
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       MSG: ${{ needs.check-version.outputs.commit }}
@@ -93,7 +98,6 @@ jobs:
           draft: false
           prerelease: false
           overwrite: true
-
 
   build-docker-image:
     needs: check-version
@@ -130,19 +134,19 @@ jobs:
           push: true
           file: docker/${{ env.DOCKER_FILE }}
           platforms: linux/amd64, linux/arm64
-          build-args: BRANCH=${{ env.VERSION }}
+          build-args: SHA=${{ env.VERSION }}
           tags: |
             ${{ env.DOCKERHUB_REPOSITORY }}:latest
+            ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}
 
 
   build-releases:
-    needs: check-version
+    needs: [check-version, create-release]
     name: build releases
     env:
       BINARY: vlmcsd
       VERSION: ${{ needs.check-version.outputs.version }}
       MSG: ${{ needs.check-version.outputs.commit }}
-      ACTIONS_ALLOW_UNSECURE_COMMANDS: true
       CC_AMD64: gcc
       CC_ARM64: aarch64-linux-gnu-gcc
 
@@ -162,23 +166,19 @@ jobs:
     runs-on: ${{ matrix.host_os }}
 
     steps:
-      - name: checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: install dependencies
         shell: bash
         run: |
           set -e  # 若有命令失败，则退出并报错
           sudo apt-get update
-          sudo apt-get install -y git make build-essential gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          sudo apt-get install -y git make build-essential upx-ucl gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
           sudo rm -rf /var/lib/apt/lists/*
 
       - name: clone repository & compile
         run: |
-          git clone --branch master --single-branch https://github.com/Wind4/vlmcsd
+          git clone --single-branch https://github.com/Wind4/vlmcsd
           cd vlmcsd
+          git checkout "${VERSION}"
           if [ "${{ matrix.target }}" == "amd64" ]; then
             export CC=${CC_AMD64}
           elif [ "${{ matrix.target }}" == "arm64" ]; then
@@ -186,8 +186,8 @@ jobs:
           fi
           make CC=$CC vlmcsd
           mkdir -p ../release
-          upx -1 bin/${{ env.BINARY }}
-          zip -j ../release/${{ matrix.artifact_name }} bin/${{ env.BINARY }}
+          upx -1 bin/${BINARY}
+          zip -j ../release/${{ matrix.artifact_name }} bin/${BINARY}
 
       - name: upload binaries
         uses: actions/upload-artifact@v7
@@ -216,6 +216,9 @@ jobs:
       - build-releases
     runs-on: ubuntu-latest
     name: "update repo"
+    concurrency:
+      group: diab-update
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       COMMIT: ${{ needs.check-version.outputs.commit }}
@@ -225,23 +228,27 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }}
+          ref: main
           fetch-depth: 0
 
       - name: mark
         run: |
-          sudo apt-get install -y jq
-
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
           git checkout --orphan tmp_work
           git branch -d main
 
-          sed -i -E 's/(\|\s*${{ env.APP_NAME }}\s*\|)\s*\S+\s*\|/\1 git-${{ env.VERSION }} \|/' README.md
+          sed -i -E "s/(\|\s*${APP_NAME}\s*\|)\s*\S+\s*\|/\1 git-${VERSION} \|/" README.md
 
           # Update repos.json
-          IFS='/' read -r owner repo <<< "${{ env.GITHUB_REPO }}"
-          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${{ env.VERSION }}" \
+          IFS='/' read -r owner repo <<< "${GITHUB_REPO}"
+          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${VERSION}" \
               'map(if .owner == $owner and .repo == $repo then .version = $new_version else . end)' \
               .github/workflows/repos.json > update_repos.json
           mv update_repos.json .github/workflows/repos.json
+
+      - name: verify no concurrent change
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${BASE_SHA}"
 
       - name: upload to repository
         uses: stefanzweifel/git-auto-commit-action@v7
@@ -249,7 +256,7 @@ jobs:
           commit_message: ${{ env.COMMIT }}
           create_branch: true
           branch: main
-          push_options: --force
+          push_options: --force-with-lease=refs/heads/main:${{ env.BASE_SHA }}
 
       - name: delete old workflow runs
         uses: Mattraks/delete-workflow-runs@v2

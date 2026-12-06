@@ -76,16 +76,14 @@ log-size 128K
 # Enable dashboard plugin
 plugin /usr/lib/smartdns_ui.so
 
-# Dashboard plugin config
-smartdns-ui.ip http://[::]:6080
+# Dashboard plugin config. Set a password before enabling the terminal.
+smartdns-ui.ip http://127.0.0.1:6080
 
 smartdns-ui.www-root /wwwroot
 smartdns-ui.token-expire 86400
-smartdns-ui.user admin
-smartdns-ui.password admin
 
 smartdns-ui.max-query-log-age 6048000
-smartdns-ui.enable-terminal yes
+smartdns-ui.enable-terminal no
 data-dir /var/lib/smartdns
 EOF
 

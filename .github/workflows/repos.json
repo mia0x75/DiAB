@@ -232,5 +232,50 @@
     "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "replace": "",
     "version": "v7.5.0"
+  },
+  {
+    "owner": "mia0x75",
+    "repo": "brolly",
+    "alias": "",
+    "type": 2,
+    "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "v0.0.0"
+  },
+  {
+    "owner": "syncthing",
+    "repo": "syncthing",
+    "alias": "",
+    "type": 1,
+    "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "v0.0.0"
+  },
+  {
+    "owner": "probelabs",
+    "repo": "goreplay",
+    "alias": "",
+    "type": 1,
+    "test": "^v?[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "0.0.0"
+  },
+  {
+    "owner": "roadrunner-server",
+    "repo": "roadrunner",
+    "alias": "",
+    "type": 1,
+    "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "v0.0.0"
+  },
+  {
+    "owner": "hexojs",
+    "repo": "hexo-cli",
+    "alias": "hexo",
+    "type": 1,
+    "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "v0.0.0"
   }
 ]

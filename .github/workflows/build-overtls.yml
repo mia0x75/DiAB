@@ -10,9 +10,12 @@ on:
   repository_dispatch:
     types: [Auto Build overtls]
 
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
@@ -21,31 +24,32 @@ jobs:
     name: "process-dispatch"
     outputs:
       status: ${{ steps.check-repo-dispatch.outputs.status }}
+      version: ${{ steps.check-repo-dispatch.outputs.version }}
     steps:
       - id: check-repo-dispatch
+        env:
+          PAYLOAD_OWNER: ${{ github.event.client_payload.owner }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          LC_ALL: C
         run: |
-          EXPECTED_REPO="${{ env.GITHUB_REPO }}"
-          ACTUAL_REPO="${{ github.event.client_payload.owner }}/${{ github.event.client_payload.repo }}"
-
-          echo "[INFO] 期望的仓库名称: $EXPECTED_REPO"
-          echo "[INFO] 实际的仓库名称: $ACTUAL_REPO"
-          echo "[INFO] 事件载荷的属主: ${{ github.event.client_payload.owner }}"
-          echo "[INFO] 事件载荷的仓库: ${{ github.event.client_payload.repo }}"
-          echo "[INFO] 接受的完整载荷: ${{ toJSON(github.event.client_payload) }}"
-
-          if [ "$EXPECTED_REPO" = "$ACTUAL_REPO" ]; then
-            echo "[INFO] 仓库名称确认成功"
-            echo "status=success" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REPO" == "$PAYLOAD_OWNER/$PAYLOAD_REPO" &&
+                "$PAYLOAD_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]]; then
+            echo "[INFO] 仓库名称和版本确认成功"
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "version=$PAYLOAD_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "[ERROR] 仓库名称确认失败"
-            echo "status=failure" >> $GITHUB_OUTPUT
+            echo "[ERROR] 仓库名称或版本无效"
+            echo "status=failure" >> "$GITHUB_OUTPUT"
           fi
 
   check-version:
     needs: process-dispatch
     if: ${{ needs.process-dispatch.outputs.status == 'success' }}
     runs-on: ubuntu-latest
-    name: "check-version"
+    name: "check version"
+    env:
+      LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       commit: ${{ steps.get-version.outputs.commit }}
@@ -58,9 +62,9 @@ jobs:
       - name: check version
         id: get-version
         run: |
-          LATEST_VERSION="${{ github.event.client_payload.version }}"
+
           DATE=$(date "+%Y/%m/%d")
-          COMMIT="Build ${{ env.APP_NAME }} $LATEST_VERSION by Github Actions, $DATE"
+          COMMIT="Build ${APP_NAME} $LATEST_VERSION by Github Actions, $DATE"
 
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
@@ -94,7 +98,6 @@ jobs:
     needs: check-version
     runs-on: ubuntu-latest
     name: "build docker image"
-    if: true
     env:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
       DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
@@ -132,13 +135,12 @@ jobs:
             ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}
 
   build-releases:
-    needs: check-version
+    needs: [check-version, create-release]
     name: build releases
     env:
       BINARY: overtls
       VERSION: ${{ needs.check-version.outputs.version }}
       MSG: ${{ needs.check-version.outputs.commit }}
-      ACTIONS_ALLOW_UNSECURE_COMMANDS: true
 
     strategy:
       matrix:
@@ -157,29 +159,13 @@ jobs:
     runs-on: ${{ matrix.host_os }}
 
     steps:
-      - name: checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: prepare
         shell: bash
         run: |
           set -e  # 若有命令失败，则退出并报错
           mkdir -p release
-          DOWNLOAD_URL=$(curl -s https://api.github.com/repos/cross-rs/cross/releases/latest \
-            | grep browser_download_url \
-            | grep cross-x86_64-unknown-linux-gnu.tar.gz \
-            | cut -d '"' -f 4)
-          if [[ -z "$DOWNLOAD_URL" ]]; then
-            echo "Failed to find the download URL for cross-x86_64-unknown-linux-gnu.tar.gz"
-            exit 1
-          fi
-          wget "$DOWNLOAD_URL" -O cross-x86_64-unknown-linux-gnu.tar.gz
-          if [[ $? -ne 0 ]]; then
-            echo "Failed to download cross-x86_64-unknown-linux-gnu.tar.gz"
-            exit 1
-          fi
+          wget -q "https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-gnu.tar.gz" -O cross-x86_64-unknown-linux-gnu.tar.gz
+          echo "642375d1bcf3bd88272c32ba90e999f3d983050adf45e66bd2d3887e8e838bad  cross-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
           sudo tar -zxvf cross-x86_64-unknown-linux-gnu.tar.gz -C /usr/bin
           rm -f cross-x86_64-unknown-linux-gnu.tar.gz
           rustup target add ${{ matrix.target }}
@@ -233,6 +219,9 @@ jobs:
       - build-releases
     runs-on: ubuntu-latest
     name: "update repo"
+    concurrency:
+      group: diab-update
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       COMMIT: ${{ needs.check-version.outputs.commit }}
@@ -242,23 +231,27 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }}
+          ref: main
           fetch-depth: 0
 
       - name: mark
         run: |
-          sudo apt-get install -y jq
-
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
           git checkout --orphan tmp_work
           git branch -d main
 
-          sed -i -E 's/(\|\s*${{ env.APP_NAME }}\s*\|)\s*\S+\s*\|/\1 ${{ env.VERSION }} \|/' README.md
+          sed -i -E "s/(\|\s*${APP_NAME}\s*\|)\s*\S+\s*\|/\1 ${VERSION} \|/" README.md
 
           # Update repos.json
-          IFS='/' read -r owner repo <<< "${{ env.GITHUB_REPO }}"
-          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${{ env.VERSION }}" \
+          IFS='/' read -r owner repo <<< "${GITHUB_REPO}"
+          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${VERSION}" \
               'map(if .owner == $owner and .repo == $repo then .version = $new_version else . end)' \
               .github/workflows/repos.json > update_repos.json
           mv update_repos.json .github/workflows/repos.json
+
+      - name: verify no concurrent change
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${BASE_SHA}"
 
       - name: upload to repository
         uses: stefanzweifel/git-auto-commit-action@v7
@@ -266,7 +259,7 @@ jobs:
           commit_message: ${{ env.COMMIT }}
           create_branch: true
           branch: main
-          push_options: --force
+          push_options: --force-with-lease=refs/heads/main:${{ env.BASE_SHA }}
 
       - name: delete old workflow runs
         uses: Mattraks/delete-workflow-runs@v2

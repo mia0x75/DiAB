@@ -10,35 +10,37 @@ on:
   repository_dispatch:
     types: [Auto Build OpenList]
 
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
   process-dispatch:
     runs-on: ubuntu-latest
-    name: "process dispatch"
+    name: "process-dispatch"
     outputs:
       status: ${{ steps.check-repo-dispatch.outputs.status }}
+      version: ${{ steps.check-repo-dispatch.outputs.version }}
     steps:
       - id: check-repo-dispatch
+        env:
+          PAYLOAD_OWNER: ${{ github.event.client_payload.owner }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          LC_ALL: C
         run: |
-          EXPECTED_REPO="${{ env.GITHUB_REPO }}"
-          ACTUAL_REPO="${{ github.event.client_payload.owner }}/${{ github.event.client_payload.repo }}"
-
-          echo "[INFO] 期望的仓库名称: $EXPECTED_REPO"
-          echo "[INFO] 实际的仓库名称: $ACTUAL_REPO"
-          echo "[INFO] 事件载荷的属主: ${{ github.event.client_payload.owner }}"
-          echo "[INFO] 事件载荷的仓库: ${{ github.event.client_payload.repo }}"
-          echo "[INFO] 接受的完整载荷: ${{ toJSON(github.event.client_payload) }}"
-
-          if [ "$EXPECTED_REPO" = "$ACTUAL_REPO" ]; then
-            echo "[INFO] 仓库名称确认成功"
-            echo "status=success" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REPO" == "$PAYLOAD_OWNER/$PAYLOAD_REPO" &&
+                "$PAYLOAD_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]]; then
+            echo "[INFO] 仓库名称和版本确认成功"
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "version=$PAYLOAD_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "[ERROR] 仓库名称确认失败"
-            echo "status=failure" >> $GITHUB_OUTPUT
+            echo "[ERROR] 仓库名称或版本无效"
+            echo "status=failure" >> "$GITHUB_OUTPUT"
           fi
 
   check-version:
@@ -46,11 +48,13 @@ jobs:
     if: ${{ needs.process-dispatch.outputs.status == 'success' }}
     runs-on: ubuntu-latest
     name: "check version"
+    env:
+      LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       commit: ${{ steps.get-version.outputs.commit }}
-      go_version: ${{ steps.get-version.outputs.go_version }}
       build_date: ${{ steps.get-version.outputs.build_date }}
+      go_version: ${{ steps.get-version.outputs.go_version }}
     steps:
       - name: checkout code
         uses: actions/checkout@v7
@@ -60,16 +64,16 @@ jobs:
       - name: check version
         id: get-version
         run: |
-          LATEST_VERSION="${{ github.event.client_payload.version }}"
           GO_VERSION=$(curl -s https://go.dev/VERSION?m=text | awk 'NR==1' | sed 's/^go//')
 
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M.%S")
-          DATE=$(date "+%Y/%m/%d")
-          COMMIT="Build ${{ env.APP_NAME }} $LATEST_VERSION by Github Actions, $DATE"
 
-          echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
+          DATE=$(date "+%Y/%m/%d")
+          COMMIT="Build ${APP_NAME} $LATEST_VERSION by Github Actions, $DATE"
+
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
           echo "go_version=$GO_VERSION" >> $GITHUB_OUTPUT
+          echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
 
   create-release:
@@ -155,7 +159,7 @@ jobs:
             ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}-compat
 
   build-releases:
-    needs: check-version
+    needs: [check-version, create-release]
     runs-on: ubuntu-latest
     name: build releases
     env:
@@ -174,9 +178,11 @@ jobs:
         include:
           - goarch: amd64
             musl: x86_64-linux-musl-cross.tgz
+            sha512: 52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3
             cc: x86_64-linux-musl-gcc
           - goarch: arm64
             musl: aarch64-linux-musl-cross.tgz
+            sha512: 8695ff86979cdf30fbbcd33061711f5b1ebc3c48a87822b9ca56cde6d3a22abd4dab30fdcd1789ac27c6febbaeb9e5bde59d79d66552fae53d54cc1377a19272
             cc: aarch64-linux-musl-gcc
 
     steps:
@@ -184,6 +190,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ env.GITHUB_REPO }}
+          ref: ${{ env.VERSION }}
           fetch-depth: 0
 
       - name: set up go
@@ -194,30 +201,34 @@ jobs:
       - name: initialize environment
         run: |
           sudo apt-get -qq update --fix-missing
-          sudo apt-get install -y build-essential git musl-dev musl-tools curl jq
+          sudo apt-get install -y build-essential git musl-dev musl-tools curl
 
       - name: set up cross-compile environment
         run: |
-          curl -L -o ${{ matrix.musl }} "https://github.com/OpenListTeam/musl-compilers/releases/latest/download/${{ matrix.musl }}"
+          curl -fsSL --retry 3 -o ${{ matrix.musl }} "https://github.com/OpenListTeam/musl-compilers/releases/download/2025-06-12/${{ matrix.musl }}"
+          echo "${{ matrix.sha512 }}  ${{ matrix.musl }}" | sha512sum -c -
           sudo tar xf ${{ matrix.musl }} --strip-components 1 -C /usr/local
           rm -f ${{ matrix.musl }}
 
       - name: download dependencies
         run: |
-          go mod tidy
           go mod download
+
+      - name: set up node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: fetch frontend
         run: |
-          pre_release_json=$(curl -fsSL --max-time 2 "https://api.github.com/repos/${{ env.FRONTEND_REPO }}/releases/latest")
-          pre_release_assets=$(echo "$pre_release_json" | jq -r '.assets[].browser_download_url')
-
-          release_tar_url=$(echo "$pre_release_assets" | grep "openlist-frontend-dist" | grep -v "lite" | grep "\.tar\.gz$" | head -n 1)
-
-          curl -fsSL "$release_tar_url" -o dist.tar.gz
-          rm -rf public/dist && mkdir -p public/dist
-          tar -zxvf dist.tar.gz -C public/dist
-          rm -rf dist.tar.gz
+          npm install -g pnpm@11.28.11
+          git clone --depth 1 --branch "${VERSION}" --single-branch "https://github.com/${FRONTEND_REPO}" /tmp/openlist-frontend
+          cd /tmp/openlist-frontend
+          pnpm install --frozen-lockfile
+          pnpm build
+          rm -rf "${GITHUB_WORKSPACE}/public/dist" && mkdir -p "${GITHUB_WORKSPACE}/public/dist"
+          cp -a dist/. "${GITHUB_WORKSPACE}/public/dist/"
+          echo "webVersion=${VERSION}" >> "$GITHUB_ENV"
 
       - name: set environment variables
         id: variables
@@ -226,13 +237,12 @@ jobs:
           buildDate=$(date +'%F %T %z')
           gitAuthor="The OpenList Projects Contributors <noreply@openlist.team>"
           commit=$(git log --pretty=format:"%h" -1)
-          webVersion=$(curl -fsSL --max-time 2 "https://api.github.com/repos/${{ env.FRONTEND_REPO }}/releases/latest" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g')
           ldflags="\
             -w -s \
             -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.BuiltAt=$buildDate' \
             -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.GitAuthor=$gitAuthor' \
             -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.GitCommit=$commit' \
-            -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.Version=${{ env.VERSION }}' \
+            -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.Version=${VERSION}' \
             -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.WebVersion=$webVersion'"
           echo "ldflags=$ldflags" >> $GITHUB_ENV
 
@@ -245,7 +255,7 @@ jobs:
           CC: ${{ matrix.cc }}
         run: |
           mkdir -p release
-          CGO_LDFLAGS="-static" go build -v -trimpath -ldflags "-linkmode external -extldflags '-static -fpic' ${{ env.ldflags }}" -tags=jsoniter -o release/openlist
+          CGO_LDFLAGS="-static" go build -v -trimpath -ldflags "-linkmode external -extldflags '-static -fpic' ${ldflags}" -tags=jsoniter -o release/openlist
           echo "status=success" >> $GITHUB_OUTPUT
 
       - name: upload binaries to artifact
@@ -281,6 +291,9 @@ jobs:
       - build-releases
     runs-on: ubuntu-latest
     name: "update repo"
+    concurrency:
+      group: diab-update
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       COMMIT: ${{ needs.check-version.outputs.commit }}
@@ -290,23 +303,27 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }}
+          ref: main
           fetch-depth: 0
 
       - name: mark
         run: |
-          sudo apt-get install -y jq
-
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
           git checkout --orphan tmp_work
           git branch -d main
 
-          sed -i -E 's/(\|\s*${{ env.APP_NAME }}\s*\|)\s*\S+\s*\|/\1 ${{ env.VERSION }} \|/' README.md
+          sed -i -E "s/(\|\s*${APP_NAME}\s*\|)\s*\S+\s*\|/\1 ${VERSION} \|/" README.md
 
           # Update repos.json
-          IFS='/' read -r owner repo <<< "${{ env.GITHUB_REPO }}"
-          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${{ env.VERSION }}" \
+          IFS='/' read -r owner repo <<< "${GITHUB_REPO}"
+          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${VERSION}" \
               'map(if .owner == $owner and .repo == $repo then .version = $new_version else . end)' \
               .github/workflows/repos.json > update_repos.json
           mv update_repos.json .github/workflows/repos.json
+
+      - name: verify no concurrent change
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${BASE_SHA}"
 
       - name: upload to repository
         uses: stefanzweifel/git-auto-commit-action@v7
@@ -314,7 +331,7 @@ jobs:
           commit_message: ${{ env.COMMIT }}
           create_branch: true
           branch: main
-          push_options: --force
+          push_options: --force-with-lease=refs/heads/main:${{ env.BASE_SHA }}
 
       - name: delete old workflow runs
         uses: Mattraks/delete-workflow-runs@v2

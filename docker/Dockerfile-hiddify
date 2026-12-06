@@ -1,3 +1,12 @@
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
+RUN apk add --no-cache git \
+    && npm install -g pnpm@8.15.9 \
+    && git clone --depth 1 --single-branch https://github.com/hiddify/Yacd-meta /web
+WORKDIR /web
+RUN pnpm install --frozen-lockfile && pnpm build
+
 FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 WORKDIR /go/src/github.com/hiddify/hiddify-core
 ARG TARGETOS TARGETARCH BRANCH
@@ -7,18 +16,16 @@ ENV GOARCH=$TARGETARCH
 ARG GOAMD64_VERSION=v1
 ENV GOAMD64=$GOAMD64_VERSION
 
-RUN set -ex \
+RUN --mount=type=bind,from=frontend,source=/web/public,target=/tmp/webui \
+  set -ex \
   && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
   && apk update \
   && apk upgrade \
-  && apk add --no-cache git upx unzip curl \
+  && apk add --no-cache git upx \
   && git config --global url."https://github.com/".insteadOf "git@github.com:" \
   && git clone -b ${BRANCH} --single-branch --recursive https://github.com/hiddify/hiddify-core /go/src/github.com/hiddify/hiddify-core \
-  && curl -L -o webui.zip  https://github.com/hiddify/Yacd-meta/archive/gh-pages.zip \
-  && unzip -d ./ -q webui.zip \
-  && rm webui.zip \
   && mkdir -p /release/app /release/etc/hiddify \
-  && mv Yacd-meta-gh-pages /release/app/webui \
+  && cp -a /tmp/webui/. /release/app/webui/ \
   && ldflags="\
      -buildid=${BRANCH} \
      -w -s -checklinkname=0" \

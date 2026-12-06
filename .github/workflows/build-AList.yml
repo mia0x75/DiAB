@@ -10,35 +10,37 @@ on:
   repository_dispatch:
     types: [Auto Build alist]
 
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
   process-dispatch:
     runs-on: ubuntu-latest
-    name: "process dispatch"
+    name: "process-dispatch"
     outputs:
       status: ${{ steps.check-repo-dispatch.outputs.status }}
+      version: ${{ steps.check-repo-dispatch.outputs.version }}
     steps:
       - id: check-repo-dispatch
+        env:
+          PAYLOAD_OWNER: ${{ github.event.client_payload.owner }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          LC_ALL: C
         run: |
-          EXPECTED_REPO="${{ env.GITHUB_REPO }}"
-          ACTUAL_REPO="${{ github.event.client_payload.owner }}/${{ github.event.client_payload.repo }}"
-
-          echo "[INFO] 期望的仓库名称: $EXPECTED_REPO"
-          echo "[INFO] 实际的仓库名称: $ACTUAL_REPO"
-          echo "[INFO] 事件载荷的属主: ${{ github.event.client_payload.owner }}"
-          echo "[INFO] 事件载荷的仓库: ${{ github.event.client_payload.repo }}"
-          echo "[INFO] 接受的完整载荷: ${{ toJSON(github.event.client_payload) }}"
-
-          if [ "$EXPECTED_REPO" = "$ACTUAL_REPO" ]; then
-            echo "[INFO] 仓库名称确认成功"
-            echo "status=success" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REPO" == "$PAYLOAD_OWNER/$PAYLOAD_REPO" &&
+                "$PAYLOAD_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]]; then
+            echo "[INFO] 仓库名称和版本确认成功"
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "version=$PAYLOAD_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "[ERROR] 仓库名称确认失败"
-            echo "status=failure" >> $GITHUB_OUTPUT
+            echo "[ERROR] 仓库名称或版本无效"
+            echo "status=failure" >> "$GITHUB_OUTPUT"
           fi
 
   check-version:
@@ -46,12 +48,13 @@ jobs:
     if: ${{ needs.process-dispatch.outputs.status == 'success' }}
     runs-on: ubuntu-latest
     name: "check version"
+    env:
+      LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       commit: ${{ steps.get-version.outputs.commit }}
-      src_cmd_pkg: ${{ steps.get-version.outputs.src_cmd_pkg }}
-      go_version: ${{ steps.get-version.outputs.go_version }}
       build_date: ${{ steps.get-version.outputs.build_date }}
+      go_version: ${{ steps.get-version.outputs.go_version }}
     steps:
       - name: checkout code
         uses: actions/checkout@v7
@@ -61,19 +64,18 @@ jobs:
       - name: check version
         id: get-version
         run: |
-          LATEST_VERSION="${{ github.event.client_payload.version }}"
-          GO_VERSION=$(curl -s https://go.dev/VERSION?m=text | awk 'NR==1' | sed 's/^go//')
-
-          SRC_CMD_PKG="github.com/alist-org/alist/v3/internal/"
+          GO_VERSION=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 https://go.dev/VERSION?m=text | awk 'NR==1' | sed 's/^go//')
+          test -n "$GO_VERSION"
 
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M.%S")
-          DATE=$(date "+%Y/%m/%d")
-          COMMIT="Build ${{ env.APP_NAME }} $LATEST_VERSION by Github Actions, $DATE"
 
-          echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
+
+          DATE=$(date "+%Y/%m/%d")
+          COMMIT="Build ${APP_NAME} $LATEST_VERSION by Github Actions, $DATE"
+
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
           echo "go_version=$GO_VERSION" >> $GITHUB_OUTPUT
-          echo "src_cmd_pkg=$SRC_CMD_PKG" >> $GITHUB_OUTPUT
+          echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
 
   create-release:
@@ -108,7 +110,7 @@ jobs:
     env:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
       DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
-      VERSION: ${{ needs.Check-version.outputs.version }}
+      VERSION: ${{ needs.check-version.outputs.version }}
 
     steps:
       - name: checkout code
@@ -159,7 +161,7 @@ jobs:
             ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}-compat
 
   build-releases:
-    needs: check-version
+    needs: [check-version, create-release]
     runs-on: ubuntu-latest
     name: build releases
     env:
@@ -177,21 +179,18 @@ jobs:
         include:
           - goarch: amd64
             musl: x86_64-linux-musl-cross.tgz
+            sha512: 52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3
             cc: x86_64-linux-musl-gcc
           - goarch: arm64
             musl: aarch64-linux-musl-cross.tgz
+            sha512: 8695ff86979cdf30fbbcd33061711f5b1ebc3c48a87822b9ca56cde6d3a22abd4dab30fdcd1789ac27c6febbaeb9e5bde59d79d66552fae53d54cc1377a19272
             cc: aarch64-linux-musl-gcc
 
     steps:
-      - name: checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: set up go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.26"
+          go-version: ${{ env.GO_VERSION }}
 
       - name: initialize environment
         run: |
@@ -200,28 +199,35 @@ jobs:
 
       - name: set up cross-compile environment
         run: |
-          curl -L -o ${{ matrix.musl }} "https://musl.nn.ci/${{ matrix.musl }}"
+          curl -fsSL --retry 3 -o ${{ matrix.musl }} "https://github.com/OpenListTeam/musl-compilers/releases/download/2025-06-12/${{ matrix.musl }}"
+          echo "${{ matrix.sha512 }}  ${{ matrix.musl }}" | sha512sum -c -
           sudo tar xf ${{ matrix.musl }} --strip-components 1 -C /usr/local
           rm -f ${{ matrix.musl }}
 
       - name: clone repository
         run: |
-          git clone https://github.com/alist-org/alist alist-org/alist
+          git clone -b "${VERSION}" --single-branch https://github.com/alist-org/alist alist-org/alist
 
       - name: download dependencies
         run: |
           cd alist-org/alist
-          go mod tidy
           go mod download
 
-      - name: prepare frontend
+      - name: set up node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: build frontend from source
         run: |
-          cd alist-org/alist
-          curl -L https://github.com/alist-org/alist-web/releases/latest/download/dist.tar.gz -o dist.tar.gz
-          tar -zxvf dist.tar.gz
-          rm -rf public/dist
-          mv -f dist public
-          rm -rf dist.tar.gz
+          npm install -g pnpm@9.9.0
+          git clone --depth 1 --recursive --branch "${VERSION#v}" --single-branch https://github.com/alist-org/alist-web /tmp/alist-web
+          cd /tmp/alist-web
+          pnpm install --frozen-lockfile
+          pnpm build
+          rm -rf "${GITHUB_WORKSPACE}/alist-org/alist/public/dist"
+          mkdir -p "${GITHUB_WORKSPACE}/alist-org/alist/public/dist"
+          cp -a dist/. "${GITHUB_WORKSPACE}/alist-org/alist/public/dist/"
 
       - name: set environment variables
         id: variables
@@ -229,9 +235,8 @@ jobs:
           goVersion=$(go version | sed 's/go version //')
           buildDate=$(date +'%F %T %z')
           author="Xhofe <i@nn.ci>"
-          # releaseVersion=$(git describe --abbrev=0 --tags)
           commit=$(git log --pretty=format:"%h" -1)
-          webVersion=$(wget -qO- -t1 -T2 "https://api.github.com/repos/alist-org/alist-web/releases/latest" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g')
+          webVersion="${VERSION#v}"
           ldflags="\
             -buildid= \
             -w -s \
@@ -239,10 +244,9 @@ jobs:
             -X 'github.com/alist-org/alist/v3/internal/conf.GoVersion=$goVersion' \
             -X 'github.com/alist-org/alist/v3/internal/conf.GitAuthor=$author' \
             -X 'github.com/alist-org/alist/v3/internal/conf.GitCommit=$commit' \
-            -X 'github.com/alist-org/alist/v3/internal/conf.Version=${{ env.VERSION }}' \
+            -X 'github.com/alist-org/alist/v3/internal/conf.Version=${VERSION}' \
             -X 'github.com/alist-org/alist/v3/internal/conf.WebVersion=v$webVersion'"
           echo "ldflags=$ldflags" >> $GITHUB_ENV
-          echo "version=$releaseVersion" >> $GITHUB_OUTPUT
 
       - name: build application
         id: build
@@ -253,7 +257,7 @@ jobs:
           CC: ${{ matrix.cc }}
         run: |
           cd alist-org/alist
-          go build -v -trimpath -ldflags "--extldflags '-static -fpic' ${{ env.ldflags }}" -tags=jsoniter -o release/alist
+          go build -v -trimpath -ldflags "--extldflags '-static -fpic' ${ldflags}" -tags=jsoniter -o release/alist
           upx -1 release/alist
           echo "status=success" >> $GITHUB_OUTPUT
 
@@ -290,6 +294,9 @@ jobs:
       - build-releases
     runs-on: ubuntu-latest
     name: "update repo"
+    concurrency:
+      group: diab-update
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       COMMIT: ${{ needs.check-version.outputs.commit }}
@@ -299,23 +306,27 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }}
+          ref: main
           fetch-depth: 0
 
       - name: mark
         run: |
-          sudo apt-get install -y jq
-
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
           git checkout --orphan tmp_work
           git branch -d main
 
-          sed -i -E 's/(\|\s*${{ env.APP_NAME }}\s*\|)\s*\S+\s*\|/\1 ${{ env.VERSION }} \|/' README.md
+          sed -i -E "s/(\|\s*${APP_NAME}\s*\|)\s*\S+\s*\|/\1 ${VERSION} \|/" README.md
 
           # Update repos.json
-          IFS='/' read -r owner repo <<< "${{ env.GITHUB_REPO }}"
-          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${{ env.VERSION }}" \
+          IFS='/' read -r owner repo <<< "${GITHUB_REPO}"
+          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${VERSION}" \
               'map(if .owner == $owner and .repo == $repo then .version = $new_version else . end)' \
               .github/workflows/repos.json > update_repos.json
           mv update_repos.json .github/workflows/repos.json
+
+      - name: verify no concurrent change
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${BASE_SHA}"
 
       - name: upload to repository
         uses: stefanzweifel/git-auto-commit-action@v7
@@ -323,7 +334,7 @@ jobs:
           commit_message: ${{ env.COMMIT }}
           create_branch: true
           branch: main
-          push_options: --force
+          push_options: --force-with-lease=refs/heads/main:${{ env.BASE_SHA }}
 
       - name: delete old workflow runs
         uses: Mattraks/delete-workflow-runs@v2

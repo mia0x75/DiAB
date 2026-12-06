@@ -10,9 +10,12 @@ on:
   repository_dispatch:
     types: [Auto Build sing-box]
 
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
@@ -21,31 +24,32 @@ jobs:
     name: "process-dispatch"
     outputs:
       status: ${{ steps.check-repo-dispatch.outputs.status }}
+      version: ${{ steps.check-repo-dispatch.outputs.version }}
     steps:
       - id: check-repo-dispatch
+        env:
+          PAYLOAD_OWNER: ${{ github.event.client_payload.owner }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          LC_ALL: C
         run: |
-          EXPECTED_REPO="${{ env.GITHUB_REPO }}"
-          ACTUAL_REPO="${{ github.event.client_payload.owner }}/${{ github.event.client_payload.repo }}"
-
-          echo "[INFO] 期望的仓库名称: $EXPECTED_REPO"
-          echo "[INFO] 实际的仓库名称: $ACTUAL_REPO"
-          echo "[INFO] 事件载荷的属主: ${{ github.event.client_payload.owner }}"
-          echo "[INFO] 事件载荷的仓库: ${{ github.event.client_payload.repo }}"
-          echo "[INFO] 接受的完整载荷: ${{ toJSON(github.event.client_payload) }}"
-
-          if [ "$EXPECTED_REPO" = "$ACTUAL_REPO" ]; then
-            echo "[INFO] 仓库名称确认成功"
-            echo "status=success" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REPO" == "$PAYLOAD_OWNER/$PAYLOAD_REPO" &&
+                "$PAYLOAD_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$ ]]; then
+            echo "[INFO] 仓库名称和版本确认成功"
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "version=$PAYLOAD_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "[ERROR] 仓库名称确认失败"
-            echo "status=failure" >> $GITHUB_OUTPUT
+            echo "[ERROR] 仓库名称或版本无效"
+            echo "status=failure" >> "$GITHUB_OUTPUT"
           fi
 
   check-version:
     needs: process-dispatch
     if: ${{ needs.process-dispatch.outputs.status == 'success' }}
     runs-on: ubuntu-latest
-    name: "Check version"
+    name: "check version"
+    env:
+      LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       commit: ${{ steps.get-version.outputs.commit }}
@@ -59,10 +63,10 @@ jobs:
       - name: check version
         id: get-version
         run: |
-          LATEST_VERSION="${{ github.event.client_payload.version }}"
+
           GO_VERSION=$(curl -s https://go.dev/VERSION?m=text | awk 'NR==1' | sed 's/^go//')
           DATE=$(date "+%Y/%m/%d")
-          COMMIT="Build ${{ env.APP_NAME}} $LATEST_VERSION by Github Actions, $DATE"
+          COMMIT="Build ${APP_NAME} $LATEST_VERSION by Github Actions, $DATE"
 
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
           echo "go_version=$GO_VERSION" >> $GITHUB_OUTPUT
@@ -151,7 +155,7 @@ jobs:
             ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}-compat
 
   build-releases:
-    needs: check-version
+    needs: [check-version, create-release]
     name: build releases
     env:
       CGO_ENABLED: 1
@@ -175,11 +179,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: clone repository
         uses: actions/checkout@v7
         with:
@@ -240,7 +239,7 @@ jobs:
         run: |
           ls -lah
           cd dist
-          tar czf sing-box-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.VERSION }}.tar.gz sing-box
+          tar czf sing-box-${{ matrix.goos }}-${{ matrix.goarch }}-${VERSION}.tar.gz sing-box
           rm sing-box
 
       - name: upload binaries to release
@@ -262,6 +261,9 @@ jobs:
       - build-releases
     runs-on: ubuntu-latest
     name: "update repo"
+    concurrency:
+      group: diab-update
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
       COMMIT: ${{ needs.check-version.outputs.commit }}
@@ -271,22 +273,27 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }}
+          ref: main
           fetch-depth: 0
 
       - name: mark
         run: |
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
           git checkout --orphan tmp_work
           git branch -d main
 
-          sed -i -E 's/(\|\s*${{ env.APP_NAME }}\s*\|)\s*\S+\s*\|/\1 ${{ env.VERSION }} \|/' README.md
+          sed -i -E "s/(\|\s*${APP_NAME}\s*\|)\s*\S+\s*\|/\1 ${VERSION} \|/" README.md
 
           # Update repos.json
-          IFS='/' read -r owner repo <<< "${{ env.GITHUB_REPO }}"
-          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${{ env.VERSION }}" \
+          IFS='/' read -r owner repo <<< "${GITHUB_REPO}"
+          jq --arg owner "$owner" --arg repo "$repo" --arg new_version "${VERSION}" \
               'map(if .owner == $owner and .repo == $repo then .version = $new_version else . end)' \
               .github/workflows/repos.json > update_repos.json
           mv update_repos.json .github/workflows/repos.json
-          cat .github/workflows/repos.json
+
+      - name: verify no concurrent change
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${BASE_SHA}"
 
       - name: upload to repository
         uses: stefanzweifel/git-auto-commit-action@v7
@@ -294,7 +301,7 @@ jobs:
           commit_message: ${{ env.COMMIT }}
           create_branch: true
           branch: main
-          push_options: --force
+          push_options: --force-with-lease=refs/heads/main:${{ env.BASE_SHA }}
 
       - name: delete old workflow runs
         uses: Mattraks/delete-workflow-runs@v2

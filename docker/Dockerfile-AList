@@ -1,3 +1,13 @@
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
+ARG BRANCH
+RUN apk add --no-cache git \
+    && npm install -g pnpm@9.9.0 \
+    && git clone --depth 1 --recursive --branch "${BRANCH#v}" --single-branch https://github.com/alist-org/alist-web /web
+WORKDIR /web
+RUN pnpm install --frozen-lockfile && pnpm build
+
 FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 WORKDIR /go/src/github.com/alist-org/alist
 ARG TARGETOS TARGETARCH BRANCH
@@ -7,7 +17,8 @@ ENV GOARCH=$TARGETARCH
 ARG GOAMD64_VERSION=v1
 ENV GOAMD64=$GOAMD64_VERSION
 
-RUN set -ex \
+RUN --mount=type=bind,from=frontend,source=/web/dist,target=/tmp/webdist \
+  set -ex \
   && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
   && apk update \
   && apk upgrade \
@@ -19,10 +30,12 @@ RUN set -ex \
   && case "$TARGETARCH" in \
     "amd64") \
         FILE="x86_64-linux-musl-cross.tgz" \
+        HASH="52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3" \
         export CC="x86_64-linux-musl-gcc" \
     ;; \
     "arm64") \
         FILE="aarch64-linux-musl-cross.tgz" \
+        HASH="8695ff86979cdf30fbbcd33061711f5b1ebc3c48a87822b9ca56cde6d3a22abd4dab30fdcd1789ac27c6febbaeb9e5bde59d79d66552fae53d54cc1377a19272" \
         export CC="aarch64-linux-musl-gcc" \
     ;; \
     *) \
@@ -30,21 +43,19 @@ RUN set -ex \
         exit 1 \
     ;; \
   esac \
-  && curl -L -o ${FILE} "https://musl.nn.ci/${FILE}" \
+  && curl -fsSL --retry 3 -o ${FILE} "https://github.com/OpenListTeam/musl-compilers/releases/download/2025-06-12/${FILE}" \
+  && echo "${HASH}  ${FILE}" | sha512sum -c - \
   && tar xf ${FILE} --strip-components 1 -C /usr/local \
   && rm -f ${FILE} \
-  && git clone --single-branch https://github.com/alist-org/alist /go/src/github.com/alist-org/alist \
+  && git clone -b "$BRANCH" --single-branch https://github.com/alist-org/alist /go/src/github.com/alist-org/alist \
   && goVersion=$(go version | sed 's/go version //') \
   && buildDate=$(date +'%F %T %z') \
   && author="Xhofe <i@nn.ci>" \
   && releaseVersion=$(git describe --abbrev=0 --tags) \
   && commit=$(git log --pretty=format:"%h" -1) \
-  && webVersion=$(wget -qO- -t1 -T2 "https://api.github.com/repos/alist-org/alist-web/releases/latest" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g') \
-  && curl -L https://github.com/alist-org/alist-web/releases/latest/download/dist.tar.gz -o dist.tar.gz \
-  && tar -zxvf dist.tar.gz \
-  && rm -rf public/dist \
-  && mv -f dist public \
-  && rm -rf dist.tar.gz \
+  && webVersion="${BRANCH#v}" \
+  && rm -rf public/dist && mkdir -p public/dist \
+  && cp -a /tmp/webdist/. public/dist/ \
   && ldflags="\
      -buildid= \
      -w -s \

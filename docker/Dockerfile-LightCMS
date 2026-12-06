@@ -15,7 +15,7 @@ RUN git clone --single-branch -b $BRANCH https://github.com/jonradoff/lightcms /
 WORKDIR /app
 
 # Download dependencies (cached layer unless go.mod/go.sum change)
-RUN go mod tidy && go mod download
+RUN go mod download
 
 # 创建输出目录
 RUN mkdir -p /release/app
@@ -33,7 +33,7 @@ RUN upx --lzma --best /release/app/lightcms
 RUN cp -R /app/static /release/app/static \
     && cp -R /app/build.json /release/app/build.json \
     && cp -R /app/.well-known /release/app/.well-known \
-    && mkdir -p /release/app/content/generated /release/app/static/uploads
+    && mkdir -p /release/app/content/generated /release/app/content/uploads /release/app/static/uploads
 
 # 输出完成信息
 RUN echo "[INFO] 构建完成。"
@@ -50,7 +50,7 @@ RUN set -ex \
 USER 100
 WORKDIR /app
 
-COPY --from=builder /release /
+COPY --chown=100:100 --from=builder /release /
 
 # Expose port
 EXPOSE 8082

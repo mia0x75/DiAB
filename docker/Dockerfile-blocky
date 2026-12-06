@@ -10,12 +10,12 @@ RUN set -ex \
   && apk upgrade \
   && apk add --no-cache bash curl jq gcc git go musl-dev upx make coreutils libcap
 
-RUN git clone --single-branch https://github.com/0xERR0R/blocky /app
+RUN git clone -b "$BRANCH" --single-branch https://github.com/0xERR0R/blocky /app
 
 WORKDIR /app
 
 # Download dependencies (cached layer unless go.mod/go.sum change)
-RUN go mod tidy && go mod download
+RUN go mod download
 
 # 创建输出目录
 RUN mkdir -p /release/app

@@ -12,7 +12,7 @@ RUN set -ex \
   && apk update \
   && apk upgrade \
   && apk add git build-base make tzdata upx \
-  && git clone --single-branch https://github.com/go-gost/gost /go/src/github.com/go-gost/gost \
+  && git clone -b "$BRANCH" --single-branch https://github.com/go-gost/gost /go/src/github.com/go-gost/gost \
   && go build --ldflags="-s -w" -v -x -a -o gost cmd/gost/*.go \
   && mkdir /release \
   && mv gost /release \

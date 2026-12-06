@@ -5,52 +5,49 @@ on:
   schedule:
     - cron: '0 */4 * * *'
 
+concurrency:
+  group: diab-trigger
+  cancel-in-progress: false
+
 jobs:
   check-repos:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
 
-      - name: set up environment
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y jq curl
-
       - name: check for new releases
         id: check-releases
         run: |
-          repos=$(cat .github/workflows/repos.json  | jq -c '.[]')
+          set -eo pipefail
 
-          for repo in $repos; do
-            owner=$(echo $repo | jq -r '.owner')
-            name=$(echo $repo | jq -r '.repo')
-            alias=$(echo $repo | jq -r '.alias')
-            test=$(echo $repo | jq -r '.test')
-            replace=$(echo $repo | jq -r '.replace')
-            type=$(echo $repo | jq -r '.type')
-            current=$(echo $repo | jq -r '.version')
+          repos=$(jq -c '.[]' .github/workflows/repos.json)
+
+          while IFS= read -r repo; do
+            owner=$(jq -r '.owner' <<< "$repo")
+            name=$(jq -r '.repo' <<< "$repo")
+            alias=$(jq -r '.alias' <<< "$repo")
+            test=$(jq -r '.test' <<< "$repo")
+            replace=$(jq -r '.replace' <<< "$repo")
+            type=$(jq -r '.type' <<< "$repo")
+            current=$(jq -r '.version' <<< "$repo")
             latest=""
 
-            case ${type} in 
-              1) url="https://api.github.com/repos/${owner}/${name}/releases?per_page=10&page=1"
-                key_name="tag_name"
-                ;;
-              2) url="https://api.github.com/repos/${owner}/${name}/tags?per_page=10&page=1"
-                key_name="name"
-                ;;
-              3) url="https://api.github.com/repos/${owner}/${name}/commits?per_page=2"
-                key_name="sha"
-                ;;
-              *)
-                exit 1 # Command to come out of the program with status 1
-                ;; 
+            case "$type" in
+              1) endpoint="repos/${owner}/${name}/releases?per_page=10&page=1"; key_name="tag_name" ;;
+              2) endpoint="repos/${owner}/${name}/tags?per_page=10&page=1"; key_name="name" ;;
+              3) endpoint="repos/${owner}/${name}/commits?per_page=2"; key_name="sha" ;;
+              *) echo "[ERROR] unknown type: $type" >&2; exit 1 ;;
             esac
 
-            list=$(wget -qO- --tries=3 $url | jq -r ".[].$key_name")
-            # 检查 test 变量
+            if ! list=$(gh api "$endpoint" --jq ".[] | .${key_name}"); then
+              echo "[WARN] 查询失败，跳过：${owner}/${name}" >&2
+              continue
+            fi
+
             if [ -n "$test" ]; then
-              # 遍历 list 中的每一行
               while IFS= read -r element; do
                 echo "[INFO] 发现：${owner}/${name} ${element}"
                 if echo "$element" | grep -Eq "$test"; then
@@ -60,32 +57,31 @@ jobs:
                 fi
               done <<< "$list"
             else
-              # 使用 grep 查找第一个不包含 '-' 的行
-              latest=$(grep -vm1 '-' <<< "$list")
+              latest=$(grep -vm1 -- '-' <<< "$list" || true)
             fi
 
-            # 检查 replace 变量并使用 sed 替换
             if [ -n "$replace" ]; then
-              latest=$(echo "$latest" | sed "$replace")
+              latest=$(printf '%s' "$latest" | sed "$replace")
             fi
 
-            if [ "${type}" = "3" ]; then
-              latest=$(echo $latest | head -c 7)
+            # Commits are hashes, not versions: sort -V would miss about half of new commits.
+            if [ "$type" = "3" ]; then
+              latest=$(printf '%s' "$latest" | head -c 7)
             fi
 
-            echo -e "url:             $url\nrepo:            $owner/$name\ntype:            $type\ncurrent version: $current\nlatest version:  $latest\n--------------------------------------------------------------------------------"
+            echo -e "url:             $endpoint\nrepo:            $owner/$name\ntype:            $type\ncurrent version: $current\nlatest version:  $latest\n--------------------------------------------------------------------------------"
 
-            if [ "$latest" = "" ]; then
+            if [ -z "$latest" ]; then
               continue
             fi
 
-            if [ -n "$latest" ] && [ "$latest" != "$current" ] && [ "$(printf "%s\n%s" "$current" "$latest" | sort -V | tail -n1)" = "$latest" ]; then
+            if [ "$latest" != "$current" ] && { [ "$type" = "3" ] || [ "$(printf "%s\n%s" "$current" "$latest" | sort -V | tail -n1)" = "$latest" ]; }; then
               echo "owner=${owner}" >> $GITHUB_OUTPUT
               echo "repo=${name}" >> $GITHUB_OUTPUT
               echo "alias=${alias}" >> $GITHUB_OUTPUT
               echo "latest=${latest}" >> $GITHUB_OUTPUT
               echo "current=${current}" >> $GITHUB_OUTPUT
-              if [ "${alias}" != "" ]; then
+              if [ -n "$alias" ]; then
                 eventType="Auto Build ${alias}"
               else
                 eventType="Auto Build ${name}"
@@ -93,7 +89,7 @@ jobs:
               echo "eventType=${eventType}" >> $GITHUB_OUTPUT
               exit 0
             fi
-          done
+          done <<< "$repos"
 
       - name: trigger build
         if: steps.check-releases.outputs.owner != ''
@@ -105,8 +101,7 @@ jobs:
             {
               "owner": "${{ steps.check-releases.outputs.owner }}",
               "repo": "${{ steps.check-releases.outputs.repo }}",
-              "version": "${{ steps.check-releases.outputs.latest }}",
-              "current_version": "${{ steps.check-releases.outputs.current }}"
+              "version": "${{ steps.check-releases.outputs.latest }}"
             }
 
   housekeep:

@@ -1,12 +1,23 @@
-FROM alpine:3.16 as builder
+ARG GOVERSION=1.27.4
 
-ARG RELEASE_VERSION
+FROM --platform=$TARGETPLATFORM golang:${GOVERSION}-alpine AS builder
+ARG TARGETOS TARGETARCH BRANCH
+ARG GOAMD64_VERSION=v1
+ENV CGO_ENABLED=1
+ENV GOOS=$TARGETOS
+ENV GOARCH=$TARGETARCH
+ENV GOAMD64=$GOAMD64_VERSION
 
-RUN apk add --no-cache ca-certificates openssl
-RUN wget https://github.com/buger/goreplay/releases/download/${RELEASE_VERSION}/gor_${RELEASE_VERSION}_x64.tar.gz -O gor.tar.gz
-RUN tar xzf gor.tar.gz
+WORKDIR /src
+RUN set -ex \
+  && apk add --no-cache git build-base libpcap-dev \
+  && git clone -b "${BRANCH#v}" --single-branch https://github.com/probelabs/goreplay . \
+  && sed -i "s/^const VERSION = .*/const VERSION = \"${BRANCH#v}\"/" version.go \
+  && go build -trimpath -tags netgo -o /gor .
 
-FROM scratch
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=builder /gor .
-ENTRYPOINT ["./gor"]
+FROM --platform=$TARGETPLATFORM alpine:3
+RUN apk add --no-cache ca-certificates libpcap
+
+COPY --from=builder /gor /usr/bin/gor
+EXPOSE 8000/tcp
+ENTRYPOINT ["/usr/bin/gor"]

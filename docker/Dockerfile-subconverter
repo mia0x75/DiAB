@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM python:3.11.9-alpine3.20 AS base
+FROM python:3.11.9-alpine3.20 AS builder
 ARG THREADS="4"
 ARG SHA=""
 ARG TARGETOS TARGETARCH BRANCH TOML11_BRANCH LIBCRON_BRANCH
@@ -16,13 +16,6 @@ RUN pip3 install --upgrade pip
 RUN python3 -m pip install gitpython
 RUN python3 -m pip install pysocks
     
-FROM base AS builder
-ARG THREADS="4"
-ARG SHA=""
-ARG TARGETOS TARGETARCH BRANCH TOML11_BRANCH LIBCRON_BRANCH
-
-# build minimized
-WORKDIR /
 
 RUN git clone https://github.com/ftk/quickjspp --depth=1 && \
     cd quickjspp && \
@@ -46,7 +39,7 @@ RUN git clone -b $LIBCRON_BRANCH --single-branch https://github.com/PerMalmberg/
     install -d /usr/include/date/ && \
     install -m644 libcron/externals/date/include/date/* /usr/include/date/ && \
     cd /
-RUN git clone -b $TOML11_BRANCH --single-branch https://github.com/ToruNiina/toml11 --branch="v3.7.1" --depth=1 && \
+RUN git clone -b $TOML11_BRANCH --single-branch https://github.com/ToruNiina/toml11 --depth=1 && \
     cd toml11 && \
     cmake -DCMAKE_CXX_STANDARD=11 . && \
     make install -j $THREADS && \
@@ -62,7 +55,7 @@ RUN git clone -b $BRANCH --single-branch https://github.com/tindy2013/subconvert
  && mv /subconverter/subconverter /build/usr/bin
 
 # build final image
-FROM --platform=$BUILDPLATFORM alpine
+FROM alpine:3.20
 RUN apk add --no-cache --virtual subconverter-deps pcre2 libcurl yaml-cpp
 
 COPY --from=builder /build /

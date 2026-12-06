@@ -29,7 +29,7 @@ RUN set -ex \
 
 COPY --from=builder /release/* /app
 # Add the cron job
-RUN echo "0 1 * * 1 cd /app && ./CloudflareST -tl 300 -cfcolo HKG,SIN,ICN -sl 8 -f ip.txt -o result.csv" >> /etc/crontabs/root
+RUN echo "0 1 * * 1 cd /app && ./CloudflareSpeedTest -tl 300 -cfcolo HKG,SIN,ICN -sl 8 -f ip.txt -o result.csv" >> /etc/crontabs/root
 
 # Run the command on container startup
 CMD ["crond", "-f"]

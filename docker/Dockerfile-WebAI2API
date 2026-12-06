@@ -1,4 +1,4 @@
-FROM python:3.12-slim-trixie AS builder
+FROM python:3.12-alpine AS builder
 
 ARG BRANCH=main
 
@@ -11,50 +11,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /release
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        git \
-        gcc \
-        g++ \
-        make \
-        libffi-dev \
-        libssl-dev \
-        libglib2.0 \
-        ca-certificates \
-        curl \
-        grep \
-        fonts-liberation \
-        fonts-noto-color-emoji \
-        libnss3 \
-        libnspr4 \
-        libatk1.0-0 \
-        libatk-bridge2.0-0 \
-        libatspi2.0 \
-        libcups2 \
-        libdrm2 \
-        libdbus-1-3 \
-        libx11-6 \
-        libxext6 \
-        libxcb1 \
-        libxkbcommon0 \
-        libxcomposite1 \
-        libxdamage1 \
-        libxfixes3 \
-        libxrandr2 \
-        libgbm1 \
-        libasound2 \
-        libpango-1.0-0 \
-        libcairo2 \
-        libatspi2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache curl build-base libffi-dev openssl-dev ca-certificates
 
 RUN test -n "$BRANCH" \
-    && git clone \
-        --depth 1 \
-        --branch "$BRANCH" \
-        --single-branch \
-        https://github.com/Amm1rr/WebAI-to-API.git \
-        /release/source \
+    && mkdir -p /release/source \
+    && curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 \
+         "https://codeload.github.com/Amm1rr/WebAI-to-API/tar.gz/$BRANCH" -o /tmp/source.tar.gz \
+    && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /release/source \
+    && rm /tmp/source.tar.gz \
     && rm -rf /release/source/.git \
     && rm -rf /release/source/.github \
     && rm -rf /release/source/assets \
@@ -83,14 +47,27 @@ WORKDIR /release/source
 
 RUN python -m venv "$VIRTUAL_ENV" \
     && pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt \
-    && mkdir -p /release/ms-playwright \
-    && PLAYWRIGHT_BROWSERS_PATH=/release/ms-playwright \
-       python -m playwright install chromium
+    && grep -v '^playwright==' requirements.txt > /tmp/requirements-alpine.txt \
+    && pip install --no-cache-dir -r /tmp/requirements-alpine.txt \
+    && pip check \
+    && playwright_requirement=$(awk -F ' *;' '/^playwright==/{print $1}' requirements.txt) \
+    && test -n "$playwright_requirement" \
+    && case "$(apk --print-arch)" in \
+         x86_64) platform=manylinux1_x86_64 ;; \
+         aarch64) platform=manylinux2014_aarch64 ;; \
+         *) exit 1 ;; \
+       esac \
+    # Only Python/JS from this wheel are portable; replace its glibc Node with Alpine Node.
+    && pip install --no-cache-dir --no-deps --only-binary=:all: --platform="$platform" \
+         --target="$VIRTUAL_ENV/lib/python3.12/site-packages" "$playwright_requirement" \
+    && ln -sf /usr/bin/node "$VIRTUAL_ENV/lib/python3.12/site-packages/playwright/driver/node" \
+    && test "$(grep -c 'headless=self.headless,' src/app/services/browser/runtime/playwright_runtime.py)" -eq 1 \
+    && sed -i '/headless=self.headless,/a\            executable_path="/usr/bin/chromium",' \
+         src/app/services/browser/runtime/playwright_runtime.py
 
 RUN mv /release/source /release/app
 
-FROM python:3.12-slim-trixie AS dist
+FROM python:3.12-alpine AS dist
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -101,58 +78,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/app \
     RUNTIME_DIR=/app/runtime \
     PLAYWRIGHT_HEADLESS=true \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    PLAYWRIGHT_NODEJS_PATH=/usr/bin/node
 
 WORKDIR /app
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libglib2.0 \
-        ca-certificates \
-        fonts-liberation \
-        libnss3 \
-        libnspr4 \
-        libatk1.0-0 \
-        libatk-bridge2.0-0 \
-        libcups2 \
-        libdrm2 \
-        libdbus-1-3 \
-        libx11-6 \
-        libxext6 \
-        libxcb1 \
-        libxkbcommon0 \
-        libxcomposite1 \
-        libxdamage1 \
-        libxfixes3 \
-        libxrandr2 \
-        libgbm1 \
-        libasound2 \
-        libpango-1.0-0 \
-        libcairo2 \
-        libatspi2.0-0 \
-        libxshmfence1 \
-        libx11-xcb1 \
-        libxcursor1 \
-        libxi6 \
-        libxtst6 \
-        libxrender1 \
-        libxss1 \
-        libfontconfig1 \
-        libfreetype6 \
-        libexpat1 \
-        libpangocairo-1.0-0 \
-        xdg-utils \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 app \
-    && useradd \
-        --uid 10001 \
-        --gid 10001 \
-        --create-home \
-        --home-dir /home/app \
-        --shell /usr/sbin/nologin \
-        app \
-    && mkdir -p /app/runtime /ms-playwright \
-    && chown -R app:app /app /home/app /ms-playwright
+RUN apk add --no-cache chromium nodejs ca-certificates font-liberation font-noto-emoji libffi libstdc++ \
+    && addgroup -g 10001 app \
+    && adduser -D -u 10001 -G app -h /home/app -s /sbin/nologin app \
+    && mkdir -p /app/runtime \
+    && chown -R app:app /app /home/app
 
 COPY --from=builder --chown=app:app /release /
 

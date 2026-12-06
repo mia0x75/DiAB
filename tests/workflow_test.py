@@ -1,0 +1,199 @@
+"""Run dispatch scripts with real payloads; check release job prerequisites."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github/workflows"
+EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+
+
+def render(text, values):
+    return EXPRESSION.sub(lambda match: str(values[match[1].strip()]), str(text))
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_dispatch_rejects_shell_payloads_and_wrong_repository(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            workflow = yaml.safe_load(path.read_text())
+            if "process-dispatch" not in workflow["jobs"]:
+                continue
+            owner, repo = workflow["env"]["GITHUB_REPO"].split("/")
+            step = workflow["jobs"]["process-dispatch"]["steps"][0]
+            for version, payload_owner, success in [
+                ("v1.2.3", owner, True),
+                ("", owner, False),
+                ("v1.2.3", "wrong-owner", False),
+                ('$(touch marker)', owner, False),
+                ('v1"; touch marker; #', owner, False),
+                ("v1\nstatus=success", owner, False),
+                ("v1", '$(touch marker)', False),
+                ("v1&replacement", owner, False),
+                ("v1/branch", owner, False),
+                ("-option", owner, False),
+                ("v1.2.3-rc.1", owner, True),
+            ]:
+                with self.subTest(path=path.name, version=version, owner=payload_owner):
+                    payload = {"owner": payload_owner, "repo": repo, "version": version}
+                    values = {
+                        **{"env." + key: val for key, val in workflow["env"].items()},
+                        **{"github.event.client_payload." + key: val for key, val in payload.items()},
+                        "toJSON(github.event.client_payload)": json.dumps(payload),
+                    }
+                    env = {**os.environ, **workflow["env"]}
+                    env.update({key: render(val, values) for key, val in step.get("env", {}).items()})
+                    with tempfile.TemporaryDirectory() as directory:
+                        output = Path(directory) / "output"
+                        output.touch()
+                        env["GITHUB_OUTPUT"] = str(output)
+                        result = subprocess.run(
+                            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", render(step["run"], values)],
+                            cwd=directory, env=env, capture_output=True, text=True,
+                        )
+                        self.assertFalse((Path(directory) / "marker").exists(), result.stdout)
+                        self.assertEqual("status=success" in output.read_text().splitlines(), success)
+
+    def test_shell_scripts_do_not_interpolate_payload_or_derived_versions(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            for job in yaml.safe_load(path.read_text())["jobs"].values():
+                for step in job.get("steps", []):
+                    with self.subTest(path=path.name, step=step.get("name", step.get("id"))):
+                        for expression in EXPRESSION.findall(step.get("run", "")):
+                            self.assertNotRegex(expression, r"client_payload|env\.(VERSION|ldflags|LDFLAGS)")
+            self.assertNotIn("toJSON(github.event.client_payload)", path.read_text())
+
+    def test_dependency_lookup_uses_authenticated_api_and_rejects_bad_tags(self):
+        jobs = yaml.safe_load((WORKFLOWS / "build-subconverter.yml").read_text())["jobs"]
+        for step in jobs["check-version"]["steps"]:
+            if step.get("id") not in ("get-toml11-version", "get-libcron-version"):
+                continue
+            with self.subTest(step=step["id"]):
+                self.assertIn("GH_TOKEN", step.get("env", {}))
+                self.assertIn("gh api", step["run"])
+                for tag, ok in [("v1.2.3", True), ("", False), ("null", False), ("v1\nversion=bad", False)]:
+                    with tempfile.TemporaryDirectory() as directory:
+                        tmp = Path(directory)
+                        gh = tmp / "gh"
+                        gh.write_text('#!/bin/sh\nprintf "%s" "$TEST_TAG"\n')
+                        gh.chmod(0o755)
+                        env = {**os.environ, "PATH": directory + ":" + os.environ["PATH"],
+                               "TEST_TAG": tag, "GITHUB_OUTPUT": str(tmp / "output")}
+                        result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
+                                                env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode == 0, ok, (tag, result.stderr))
+
+    def test_openlist_builds_frontend_from_source(self):
+        jobs = yaml.safe_load((WORKFLOWS / "build-OpenList.yml").read_text())["jobs"]
+        scripts = "\n".join(step.get("run", "") for step in jobs["build-releases"]["steps"])
+        self.assertIn('git clone --depth 1 --branch', scripts)
+        self.assertIn('pnpm build', scripts)
+        self.assertNotIn("api.github.com/repos/${FRONTEND_REPO}", scripts)
+        self.assertNotIn("FRONTEND_REPO", (ROOT / "docker/Dockerfile-OpenList").read_text())
+        self.assertNotRegex(scripts, r"--max-time 2(?:\s|$)")
+
+    def test_gotify_does_not_update_lockfile_during_build(self):
+        for path in [WORKFLOWS / "build-gotify.yml", ROOT / "docker/Dockerfile-gotify"]:
+            self.assertNotIn("update-browserslist-db", path.read_text())
+
+    def test_webai_builder_and_runtime_use_alpine(self):
+        text = (ROOT / "docker/Dockerfile-WebAI2API").read_text()
+        bases = re.findall(r"^FROM (\S+)", text, re.M)
+        self.assertEqual(len(bases), 2)
+        self.assertTrue(all("alpine" in base for base in bases), bases)
+        # pip rejects the intentional foreign-wheel tag even after replacing Node.
+        self.assertLess(text.index("pip check"), text.index('--platform="$platform"'))
+
+    def test_release_upload_waits_for_release_creation(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            if "build-releases" not in jobs:
+                continue
+            needs = jobs["build-releases"].get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            with self.subTest(path=path.name):
+                self.assertIn("check-version", needs)
+                self.assertIn("create-release", needs)
+
+    def test_release_builds_checkout_the_requested_version(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            if "build-releases" not in jobs:
+                continue
+            job = jobs["build-releases"]
+            sources = []
+            for step in job.get("steps", []):
+                run = step.get("run", "")
+                with_ = step.get("with", {})
+                if step.get("uses") == "actions/checkout@v7" and "repository" in with_:
+                    sources.append(str(with_.get("ref", "")))
+                if "git clone" in run or "git checkout" in run:
+                    sources.append(run)
+            with self.subTest(path=path.name):
+                if sources:
+                    self.assertTrue(
+                        any(re.search(r"(VERSION|TAG)", source) for source in sources),
+                        sources,
+                    )
+                else:
+                    self.assertIn("BRANCH=${VERSION}", yaml.safe_dump(job))
+
+    def test_multi_arch_release_builds_set_goarch(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            if "build-releases" not in jobs:
+                continue
+            job = jobs["build-releases"]
+            matrix = job.get("strategy", {}).get("matrix")
+            if not isinstance(matrix, dict) or not isinstance(matrix.get("goarch"), list):
+                continue
+            if len(matrix["goarch"]) < 2:
+                continue
+            steps = job.get("steps", [])
+            if any(step.get("uses", "").startswith("mia0x75/go-release-action") for step in steps):
+                configured = any("goarch" in step.get("with", {}) for step in steps)
+            else:
+                configured = any(
+                    "goarch" in str(step.get("env", {})).lower()
+                    for step in steps if "run" in step
+                )
+            with self.subTest(path=path.name):
+                self.assertTrue(configured)
+
+    def test_version_update_checks_out_main_and_uses_compare_and_swap_push(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            if "update-repo" not in jobs:
+                continue
+            with self.subTest(path=path.name):
+                steps = jobs["update-repo"]["steps"]
+                self.assertEqual(steps[0]["with"].get("ref"), "main")
+                push = next(s for s in steps if s.get("name") == "upload to repository")
+                self.assertEqual(push["with"]["push_options"], "--force-with-lease=refs/heads/main:${{ env.BASE_SHA }}")
+
+    def test_trigger_runs_do_not_overlap(self):
+        workflow = yaml.safe_load((WORKFLOWS / "trigger.yml").read_text())
+        concurrency = workflow.get("concurrency", {})
+        self.assertTrue(concurrency.get("group"))
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
+
+    def test_release_actions_use_immutable_commits(self):
+        for path in sorted(WORKFLOWS.glob("build-*.yml")):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            for job in jobs.values():
+                for step in job.get("steps", []):
+                    action = step.get("uses", "")
+                    if action.startswith("mia0x75/go-release-action@"):
+                        with self.subTest(path=path.name):
+                            self.assertRegex(action.split("@")[1], r"^[0-9a-f]{40}$")
+
+
+if __name__ == "__main__":
+    unittest.main()

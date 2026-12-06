@@ -7,9 +7,12 @@ env:
 on:
   workflow_dispatch:
 
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
-  packages: write
   actions: write
 
 jobs:
@@ -47,6 +50,9 @@ jobs:
           push: true
           file: docker/${{ env.DOCKER_FILE }}
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            SHA256_AMD64=3b3cca44016f1b53d9c6762ef7e50f5802fd812d5e20d0da7bd330c05bf9e6e7
+            SHA256_ARM64=114156a7b72b61d49e92cb3e9db277f6ba4a8aefe1d291ec46e6fc4c76b69cd3
           tags: |
             ${{ env.DOCKERHUB_REPOSITORY }}:latest
             ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}
