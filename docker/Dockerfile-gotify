@@ -11,7 +11,8 @@ RUN set -ex \
   && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
   && apk update \
   && apk upgrade \
-  && apk add git build-base make tzdata upx musl-dev nodejs npm yarn curl \
+  && apk add git build-base make tzdata upx musl-dev nodejs npm curl \
+  && npm install -g yarn@1.22.22 \
   && git clone -b $BRANCH --single-branch https://github.com/gotify/server /go/src/github.com/gotify/server \
   && case "$TARGETOS" in \
       "linux") ;; \

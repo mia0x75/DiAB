@@ -188,7 +188,15 @@ jobs:
       - name: initialize environment
         run: |
           sudo apt-get -qq update --fix-missing
-          sudo apt-get install -y build-essential git upx musl-dev musl-tools nodejs npm yarn
+          sudo apt-get install -y build-essential git upx musl-dev musl-tools
+
+      - name: set up node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: set up yarn
+        run: npm install -g yarn@1.22.22
 
       - name: set up cross-compile environment
         run: |
