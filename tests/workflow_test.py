@@ -102,6 +102,32 @@ class WorkflowTest(unittest.TestCase):
         for path in [WORKFLOWS / "build-gotify.yml", ROOT / "docker/Dockerfile-gotify"]:
             self.assertNotIn("update-browserslist-db", path.read_text())
 
+    def test_release_metadata_works_with_source_cloned_in_subdirectory(self):
+        for name in ["gotify", "AList"]:
+            workflow = yaml.safe_load((WORKFLOWS / f"build-{name}.yml").read_text())
+            steps = workflow["jobs"]["build-releases"]["steps"]
+            script = next(step["run"] for step in steps if step.get("id") == "variables")
+            with self.subTest(app=name), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / workflow["env"]["GITHUB_REPO"]
+                source.mkdir(parents=True)
+                subprocess.run(["git", "init", "-q", str(source)], check=True)
+                subprocess.run(
+                    ["git", "-C", str(source), "-c", "user.name=DiAB test",
+                     "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "fixture"],
+                    check=True,
+                )
+                commit = subprocess.check_output(
+                    ["git", "-C", str(source), "rev-parse", "--short", "HEAD"], text=True,
+                ).strip()
+                output = Path(directory) / "environment"
+                env = {**os.environ, "GITHUB_ENV": str(output), "VERSION": "v1.2.3"}
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                                        cwd=directory, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("ldflags=", output.read_text())
+                if name == "AList":
+                    self.assertIn(f"GitCommit={commit}", output.read_text())
+
     def test_webai_builder_and_runtime_use_alpine(self):
         text = (ROOT / "docker/Dockerfile-WebAI2API").read_text()
         bases = re.findall(r"^FROM (\S+)", text, re.M)

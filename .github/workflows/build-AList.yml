@@ -235,7 +235,7 @@ jobs:
           goVersion=$(go version | sed 's/go version //')
           buildDate=$(date +'%F %T %z')
           author="Xhofe <i@nn.ci>"
-          commit=$(git log --pretty=format:"%h" -1)
+          commit=$(git -C alist-org/alist log --pretty=format:"%h" -1)
           webVersion="${VERSION#v}"
           ldflags="\
             -buildid= \

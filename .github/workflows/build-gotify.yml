@@ -212,9 +212,6 @@ jobs:
       - name: set environment variables
         id: variables
         run: |
-          goVersion=$(go version | sed 's/go version //')
-          buildDate=$(date +'%F %T %z')
-          commit=$(git log --pretty=format:"%h" -1)
           ldflags="-buildid= -w -s"
           echo "ldflags=$ldflags" >> $GITHUB_ENV
 
