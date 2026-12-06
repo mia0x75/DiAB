@@ -1,0 +1,42 @@
+ARG GOVERSION=1.27.4
+
+FROM --platform=$TARGETPLATFORM golang:${GOVERSION}-alpine AS builder
+ARG TARGETOS TARGETARCH BRANCH
+ARG GOAMD64_VERSION=v1
+ENV CGO_ENABLED=0
+ENV GOOS=$TARGETOS
+ENV GOARCH=$TARGETARCH
+ENV GOAMD64=$GOAMD64_VERSION
+
+WORKDIR /src
+RUN set -ex \
+  && apk add --no-cache git \
+  && git clone -b "$BRANCH" --single-branch https://github.com/syncthing/syncthing . \
+  && go run build.go -no-upgrade -build-out=/syncthing build syncthing
+
+FROM alpine:3
+LABEL org.opencontainers.image.authors="The Syncthing Project" \
+      org.opencontainers.image.url="https://syncthing.net" \
+      org.opencontainers.image.documentation="https://docs.syncthing.net" \
+      org.opencontainers.image.source="https://github.com/syncthing/syncthing" \
+      org.opencontainers.image.vendor="The Syncthing Project" \
+      org.opencontainers.image.licenses="MPL-2.0" \
+      org.opencontainers.image.title="Syncthing"
+
+EXPOSE 8384 22000/tcp 22000/udp 21027/udp
+VOLUME ["/var/syncthing"]
+
+RUN apk add --no-cache ca-certificates curl libcap su-exec tzdata
+
+COPY --from=builder /syncthing /bin/syncthing
+COPY extras/Syncthing-entrypoint.sh /bin/entrypoint.sh
+RUN chmod 755 /bin/entrypoint.sh
+
+ENV PUID=1000 PGID=1000 HOME=/var/syncthing
+ENV STGUIADDRESS=0.0.0.0:8384
+ENV STHOMEDIR=/var/syncthing/config
+
+HEALTHCHECK --interval=1m --timeout=10s \
+  CMD curl -fkLsS -m 2 127.0.0.1:8384/rest/noauth/health | grep -o OK || exit 1
+
+ENTRYPOINT ["/bin/entrypoint.sh", "/bin/syncthing"]
