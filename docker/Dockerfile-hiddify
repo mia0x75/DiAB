@@ -5,7 +5,12 @@ RUN apk add --no-cache git \
     && npm install -g pnpm@8.15.9 \
     && git clone --depth 1 --single-branch https://github.com/hiddify/Yacd-meta /web
 WORKDIR /web
-RUN pnpm install --frozen-lockfile && pnpm build
+RUN sed -i \
+    -e 's#https://r2\.cnpmjs\.org/#https://registry\.npmjs\.org/#g' \
+    -e 's#https://r\.cnpmjs\.org/#https://registry\.npmjs\.org/#g' \
+    pnpm-lock.yaml \
+    && pnpm install --frozen-lockfile \
+    && pnpm build
 
 FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 WORKDIR /go/src/github.com/hiddify/hiddify-core
