@@ -1,0 +1,60 @@
+FROM --platform=$BUILDPLATFORM golang:alpine AS builder
+WORKDIR /go/src/github.com/gotify/server
+ARG TARGETOS TARGETARCH BRANCH
+ENV CGO_ENABLED=1
+ENV GOOS=$TARGETOS
+ENV GOARCH=$TARGETARCH
+ARG GOAMD64_VERSION=v1
+ENV GOAMD64=$GOAMD64_VERSION
+
+RUN set -ex \
+  && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
+  && apk update \
+  && apk upgrade \
+  && apk add git build-base make tzdata upx musl-dev nodejs npm yarn curl \
+  && git clone -b $BRANCH --single-branch https://github.com/gotify/server /go/src/github.com/gotify/server \
+  && case "$TARGETOS" in \
+      "linux") ;; \
+      *) echo "ERROR: Unsupported OS: ${TARGETOS}"; exit 1 ;; \
+  esac \
+  && case "$TARGETARCH" in \
+    "amd64") \
+        FILE="x86_64-linux-musl-cross.tgz" \
+        HASH="52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3" \
+        export CC="x86_64-linux-musl-gcc" \
+    ;; \
+    "arm64") \
+        FILE="aarch64-linux-musl-cross.tgz" \
+        HASH="8695ff86979cdf30fbbcd33061711f5b1ebc3c48a87822b9ca56cde6d3a22abd4dab30fdcd1789ac27c6febbaeb9e5bde59d79d66552fae53d54cc1377a19272" \
+        export CC="aarch64-linux-musl-gcc" \
+    ;; \
+    *) \
+        echo "ERROR: Unsupported CPU architecture: ${TARGETARCH}"; \
+        exit 1 \
+    ;; \
+  esac \
+  && curl -fsSL --retry 3 -o ${FILE} "https://github.com/OpenListTeam/musl-compilers/releases/download/2025-06-12/${FILE}" \
+  && echo "${HASH}  ${FILE}" | sha512sum -c - \
+  && tar xf ${FILE} --strip-components 1 -C /usr/local \
+  && rm -f ${FILE} \
+  && cd ui \
+  && yarn install --frozen-lockfile \
+  && env NODE_OPTIONS=--openssl-legacy-provider yarn build \
+  && cd /go/src/github.com/gotify/server \
+  && go build -mod=readonly -a -installsuffix cgo -v -trimpath -ldflags "--extldflags '-static -fpic' -w -s -buildid=" -o release/gotify app.go \
+  && upx -1 /go/src/github.com/gotify/server/release/gotify \
+  && mkdir /release \
+  && cp /go/src/github.com/gotify/server/release/gotify /release
+
+FROM --platform=$TARGETPLATFORM alpine AS dist
+RUN set -ex \
+  && apk upgrade \
+  && apk add --no-cache tzdata curl ca-certificates \
+  && rm -rf /var/cache/apk/*
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD curl --fail http://localhost/health || exit 1
+
+WORKDIR /app
+COPY --from=builder /release/gotify /app/gotify
+EXPOSE 80
+ENTRYPOINT ["/app/gotify"]
