@@ -1,0 +1,53 @@
+name: "test"
+
+on:
+  push:
+    paths:
+      - '.github/**'
+      - 'docker/**'
+      - 'tests/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout code
+        uses: actions/checkout@v7
+
+      - name: trigger selection test
+        run: python3 tests/trigger_test.py
+
+      - name: install test dependencies
+        run: python3 -m pip install PyYAML==6.0.3
+
+      - name: workflow regression tests
+        run: python3 -m unittest discover -s tests -p '*_test.py'
+
+      - name: Alpine bases
+        run: |
+          set -euo pipefail
+          for f in docker/Dockerfile-*; do
+            if grep -nE '^FROM ' "$f" | grep -qvi alpine; then
+              echo "Non-Alpine base in $f:"
+              grep -nE '^FROM ' "$f" | grep -vi alpine
+              exit 1
+            fi
+          done
+
+  docker-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout code
+        uses: actions/checkout@v7
+
+      - name: set up docker buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: build and start images
+        run: bash tests/docker-smoke.sh
