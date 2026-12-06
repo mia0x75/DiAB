@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,26 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_blocky_release_ldflags_keep_build_time_and_matrix_architecture(self):
+        workflow = yaml.safe_load((WORKFLOWS / "build-blocky.yml").read_text())
+        build = next(
+            step for step in workflow["jobs"]["build-releases"]["steps"]
+            if step.get("uses", "").startswith("mia0x75/go-release-action@")
+        )
+        for arch in workflow["jobs"]["build-releases"]["strategy"]["matrix"]["goarch"]:
+            with self.subTest(arch=arch):
+                ldflags = render(build["with"]["ldflags"], {
+                    "env.VERSION": "v0.38.0",
+                    "env.BUILD_DATE": "2026-12-06 16:51.04",
+                    "matrix.goarch": arch,
+                })
+                self.assertEqual(shlex.split(ldflags), [
+                    "-s", "-w",
+                    "-X", "github.com/0xERR0R/blocky/util.Version=v0.38.0",
+                    "-X", "github.com/0xERR0R/blocky/util.BuildTime=2026-12-06 16:51.04",
+                    "-X", f"github.com/0xERR0R/blocky/util.Architecture={arch}",
+                ])
+
     def test_hiddify_rewrites_expired_pnpm_mirror_urls_before_install(self):
         dockerfile = (ROOT / "docker/Dockerfile-hiddify").read_text()
         mirror_rewrite = re.search(r"\bsed -i\b.*?pnpm-lock\.yaml", dockerfile, re.S)
