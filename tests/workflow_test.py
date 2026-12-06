@@ -20,6 +20,19 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_gotify_release_and_docker_build_compile_the_whole_main_package(self):
+        workflow = yaml.safe_load((WORKFLOWS / "build-gotify.yml").read_text())
+        release = next(
+            step["run"] for step in workflow["jobs"]["build-releases"]["steps"]
+            if step.get("id") == "build"
+        )
+        docker = (ROOT / "docker/Dockerfile-gotify").read_text()
+        for name, source in [("release", release), ("docker", docker)]:
+            command = re.search(r"\bgo build\b[^\n\\]*", source)
+            with self.subTest(build=name):
+                self.assertIsNotNone(command)
+                self.assertEqual(command.group().split()[-1], ".")
+
     def test_dispatch_rejects_shell_payloads_and_wrong_repository(self):
         for path in sorted(WORKFLOWS.glob("build-*.yml")):
             workflow = yaml.safe_load(path.read_text())

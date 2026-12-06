@@ -228,7 +228,7 @@ jobs:
           yarn install
           NODE_OPTIONS=--openssl-legacy-provider yarn build
           cd ..
-          go build -mod=readonly -a -installsuffix cgo -v -trimpath -ldflags "--extldflags '-static -fpic' ${ldflags}" -o release/${BINARY} app.go
+          go build -mod=readonly -a -installsuffix cgo -v -trimpath -ldflags "--extldflags '-static -fpic' ${ldflags}" -o release/${BINARY} .
           upx -1 release/gotify
           echo "status=success" >> $GITHUB_OUTPUT
 
