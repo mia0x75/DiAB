@@ -59,6 +59,11 @@ def main():
         assert run() == {}, "unchanged versions must not dispatch"
         result = run(update="hexojs/hexo-cli", value="v4.3.3")
         assert result["eventType"] == "Auto Build hexo", result
+        # RoadRunner's old date-based tags are not release versions anymore.
+        assert run(update="roadrunner-server/roadrunner",
+                   value="v2025.1.15") == {}, "date-based RoadRunner tags must be ignored"
+        result = run(update="roadrunner-server/roadrunner", value="v3.0.0")
+        assert result["eventType"] == "Auto Build roadrunner", result
         # A failed upstream query must not hide later updates.
         result = run(fail="dolthub/dolt", update="hexojs/hexo-cli",
                      value="v4.3.3")
