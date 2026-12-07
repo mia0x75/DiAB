@@ -222,7 +222,7 @@
     "type": 1,
     "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "replace": "",
-    "version": "v0.37.0"
+    "version": "v0.38.0"
   },
   {
     "owner": "jonradoff",
@@ -240,7 +240,7 @@
     "type": 2,
     "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "replace": "",
-    "version": "v0.0.0"
+    "version": "v0.38.0"
   },
   {
     "owner": "syncthing",
@@ -249,7 +249,7 @@
     "type": 1,
     "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "replace": "",
-    "version": "v0.0.0"
+    "version": "v2.1.7"
   },
   {
     "owner": "probelabs",

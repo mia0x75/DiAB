@@ -21,6 +21,42 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_goreplay_clone_uses_the_v_prefixed_upstream_tag(self):
+        dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
+        clone = re.search(
+            r'git clone -b .+? --single-branch https://github\.com/probelabs/goreplay \.',
+            dockerfile,
+        )
+        self.assertIsNotNone(clone)
+
+        with tempfile.TemporaryDirectory() as directory:
+            upstream = Path(directory) / "upstream"
+            checkout = Path(directory) / "checkout"
+            upstream.mkdir()
+            checkout.mkdir()
+            (upstream / "version.go").write_text('const VERSION = "1.3.2"\n')
+            subprocess.run(["git", "init", "-q", str(upstream)], check=True)
+            subprocess.run(["git", "-C", str(upstream), "add", "version.go"], check=True)
+            subprocess.run([
+                "git", "-C", str(upstream), "-c", "user.name=DiAB test",
+                "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture",
+            ], check=True)
+            subprocess.run(["git", "-C", str(upstream), "tag", "v1.3.2"], check=True)
+
+            command = clone.group().replace(
+                "https://github.com/probelabs/goreplay", str(upstream),
+            )
+            result = subprocess.run(
+                ["sh", "-ec", command], cwd=checkout,
+                env={**os.environ, "BRANCH": "v1.3.2"}, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            tag = subprocess.check_output(
+                ["git", "-C", str(checkout), "describe", "--tags", "--exact-match"],
+                text=True,
+            ).strip()
+            self.assertEqual(tag, "v1.3.2")
+
     def test_blocky_release_ldflags_keep_build_time_and_matrix_architecture(self):
         workflow = yaml.safe_load((WORKFLOWS / "build-blocky.yml").read_text())
         build = next(

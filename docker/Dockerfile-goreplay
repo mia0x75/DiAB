@@ -11,7 +11,7 @@ ENV GOAMD64=$GOAMD64_VERSION
 WORKDIR /src
 RUN set -ex \
   && apk add --no-cache git build-base libpcap-dev \
-  && git clone -b "${BRANCH#v}" --single-branch https://github.com/probelabs/goreplay . \
+  && git clone -b "$BRANCH" --single-branch https://github.com/probelabs/goreplay . \
   && sed -i "s/^const VERSION = .*/const VERSION = \"${BRANCH#v}\"/" version.go \
   && go build -trimpath -tags netgo -o /gor .
 
