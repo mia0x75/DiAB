@@ -23,19 +23,22 @@ def render(text, values):
 class WorkflowTest(unittest.TestCase):
     def test_goreplay_poll_patch_uses_linux_architecture_portable_syscall(self):
         dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
-        rewrite = re.search(r"sed -i '([^']*SYS_POLL[^']*)' capture/sock_linux\.go", dockerfile)
-        self.assertIsNotNone(rewrite)
+        rewrites = re.findall(r"sed -i '([^']*)' capture/sock_linux\.go", dockerfile)
+        self.assertTrue(rewrites)
 
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "sock_linux.go"
             source.write_text(
                 "_, _, e := unix.Syscall(unix.SYS_POLL, uintptr(unsafe.Pointer(poll)), 1, sock.pollTimeout)\n"
+                "if e != 0 && e != unix.EINTR {\n"
             )
-            subprocess.run(["sed", "-i", rewrite.group(1), str(source)], check=True)
+            for rewrite in rewrites:
+                subprocess.run(["sed", "-i", rewrite, str(source)], check=True)
             patched = source.read_text()
             self.assertIn("unix.Ppoll", patched)
             self.assertIn("time.Duration(sock.pollTimeout)", patched)
             self.assertNotIn("SYS_POLL", patched)
+            self.assertIn("if e != nil && e != unix.EINTR {", patched)
 
     def test_goreplay_release_export_contains_only_the_binary(self):
         workflow = yaml.safe_load((WORKFLOWS / "build-goreplay.yml").read_text())
