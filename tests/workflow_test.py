@@ -21,6 +21,14 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_goreplay_cgo_builder_installs_linux_headers(self):
+        dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
+        builder = dockerfile.split("\nFROM --platform=$TARGETPLATFORM alpine:3", 1)[0]
+        install = re.search(r"apk add --no-cache ([^\\\n]+)", builder)
+        self.assertIsNotNone(install)
+        self.assertIn("CGO_ENABLED=1", builder)
+        self.assertIn("linux-headers", shlex.split(install.group(1)))
+
     def test_goreplay_clone_uses_the_v_prefixed_upstream_tag(self):
         dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
         clone = re.search(
