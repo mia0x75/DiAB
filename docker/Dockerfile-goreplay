@@ -12,8 +12,12 @@ WORKDIR /src
 RUN set -ex \
   && apk add --no-cache git build-base libpcap-dev linux-headers \
   && git clone -b "$BRANCH" --single-branch https://github.com/probelabs/goreplay . \
+  && sed -i 's|_, _, e := unix.Syscall(unix.SYS_POLL, uintptr(unsafe.Pointer(poll)), 1, sock.pollTimeout)|_, e := unix.Ppoll([]unix.PollFd{*poll}, func() *unix.Timespec { if t := time.Duration(sock.pollTimeout); t >= 0 { ts := unix.NsecToTimespec(int64(t)); return \&ts }; return nil }(), nil)|' capture/sock_linux.go \
   && sed -i "s/^const VERSION = .*/const VERSION = \"${BRANCH#v}\"/" version.go \
   && go build -trimpath -tags netgo -o /gor .
+
+FROM scratch AS release
+COPY --from=builder /gor /gor
 
 FROM --platform=$TARGETPLATFORM alpine:3
 RUN apk add --no-cache ca-certificates libpcap

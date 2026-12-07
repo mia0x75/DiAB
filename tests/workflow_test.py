@@ -21,6 +21,60 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_goreplay_poll_patch_uses_linux_architecture_portable_syscall(self):
+        dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
+        rewrite = re.search(r"sed -i '([^']*SYS_POLL[^']*)' capture/sock_linux\.go", dockerfile)
+        self.assertIsNotNone(rewrite)
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sock_linux.go"
+            source.write_text(
+                "_, _, e := unix.Syscall(unix.SYS_POLL, uintptr(unsafe.Pointer(poll)), 1, sock.pollTimeout)\n"
+            )
+            subprocess.run(["sed", "-i", rewrite.group(1), str(source)], check=True)
+            patched = source.read_text()
+            self.assertIn("unix.Ppoll", patched)
+            self.assertIn("time.Duration(sock.pollTimeout)", patched)
+            self.assertNotIn("SYS_POLL", patched)
+
+    def test_goreplay_release_export_contains_only_the_binary(self):
+        workflow = yaml.safe_load((WORKFLOWS / "build-goreplay.yml").read_text())
+        build = next(
+            step["run"] for step in workflow["jobs"]["build-releases"]["steps"]
+            if step.get("name") == "build release binaries"
+        )
+        dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
+
+        self.assertIn("--target release", build)
+        self.assertRegex(dockerfile, r"FROM scratch AS release\s+COPY --from=builder /gor /gor")
+
+    def test_goreplay_default_image_keeps_the_alpine_runtime(self):
+        dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
+        runtime = dockerfile.rsplit("\nFROM ", 1)[1]
+        self.assertIn("alpine:3", runtime.splitlines()[0])
+        self.assertIn('ENTRYPOINT ["/usr/bin/gor"]', runtime)
+
+    def test_alpine_check_allows_binary_exports_but_rejects_non_alpine_images(self):
+        workflow = yaml.safe_load((WORKFLOWS / "test.yml").read_text())
+        script = next(
+            step["run"] for step in workflow["jobs"]["validate"]["steps"]
+            if step.get("name") == "Alpine bases"
+        )
+        for source, success in [
+            ((ROOT / "docker/Dockerfile-goreplay").read_text(), True),
+            ("FROM ubuntu:latest\n", False),
+            ("FROM scratch\n", False),
+        ]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                docker = Path(directory) / "docker"
+                docker.mkdir()
+                (docker / "Dockerfile-fixture").write_text(source)
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", script], cwd=directory,
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+
     def test_goreplay_cgo_builder_installs_linux_headers(self):
         dockerfile = (ROOT / "docker/Dockerfile-goreplay").read_text()
         builder = dockerfile.split("\nFROM --platform=$TARGETPLATFORM alpine:3", 1)[0]

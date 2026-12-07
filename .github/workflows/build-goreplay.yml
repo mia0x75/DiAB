@@ -186,7 +186,7 @@ jobs:
           set -euo pipefail
           mkdir -p release
           for arch in amd64 arm64; do
-            docker buildx build --target builder --platform "linux/${arch}" \
+            docker buildx build --target release --platform "linux/${arch}" \
               --build-arg "BRANCH=${VERSION}" \
               --build-arg "GOVERSION=${GO_VERSION}" \
               --output "type=local,dest=release/${arch}" \

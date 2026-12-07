@@ -32,9 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           for f in docker/Dockerfile-*; do
-            if grep -nE '^FROM ' "$f" | grep -qvi alpine; then
+            if grep -nE '^FROM ' "$f" | grep -vE '^[0-9]+:FROM scratch AS release$' | grep -qvi alpine; then
               echo "Non-Alpine base in $f:"
-              grep -nE '^FROM ' "$f" | grep -vi alpine
+              grep -nE '^FROM ' "$f" | grep -vE '^[0-9]+:FROM scratch AS release$' | grep -vi alpine
               exit 1
             fi
           done
