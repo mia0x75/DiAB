@@ -1,0 +1,93 @@
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
+ARG BRANCH
+RUN apk add --no-cache git \
+    && npm install -g pnpm@9.9.0 \
+    && git clone --depth 1 --recursive --branch "${BRANCH#v}" --single-branch https://github.com/alist-org/alist-web /web
+WORKDIR /web
+RUN pnpm install --frozen-lockfile && pnpm build
+
+FROM --platform=$BUILDPLATFORM golang:alpine AS builder
+WORKDIR /go/src/github.com/alist-org/alist
+ARG TARGETOS TARGETARCH BRANCH
+ENV CGO_ENABLED=1
+ENV GOOS=$TARGETOS
+ENV GOARCH=$TARGETARCH
+ARG GOAMD64_VERSION=v1
+ENV GOAMD64=$GOAMD64_VERSION
+
+RUN --mount=type=bind,from=frontend,source=/web/dist,target=/tmp/webdist \
+  set -ex \
+  && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
+  && apk update \
+  && apk upgrade \
+  && apk add --no-cache git build-base make tzdata upx musl-dev gcc sqlite-dev curl tar \
+  && case "$TARGETOS" in \
+      "linux") ;; \
+      *) echo "ERROR: Unsupported OS: ${TARGETOS}"; exit 1 ;; \
+  esac \
+  && case "$TARGETARCH" in \
+    "amd64") \
+        FILE="x86_64-linux-musl-cross.tgz" \
+        HASH="52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3" \
+        export CC="x86_64-linux-musl-gcc" \
+    ;; \
+    "arm64") \
+        FILE="aarch64-linux-musl-cross.tgz" \
+        HASH="8695ff86979cdf30fbbcd33061711f5b1ebc3c48a87822b9ca56cde6d3a22abd4dab30fdcd1789ac27c6febbaeb9e5bde59d79d66552fae53d54cc1377a19272" \
+        export CC="aarch64-linux-musl-gcc" \
+    ;; \
+    *) \
+        echo "ERROR: Unsupported CPU architecture: ${TARGETARCH}"; \
+        exit 1 \
+    ;; \
+  esac \
+  && curl -fsSL --retry 3 -o ${FILE} "https://github.com/OpenListTeam/musl-compilers/releases/download/2025-06-12/${FILE}" \
+  && echo "${HASH}  ${FILE}" | sha512sum -c - \
+  && tar xf ${FILE} --strip-components 1 -C /usr/local \
+  && rm -f ${FILE} \
+  && git clone -b "$BRANCH" --single-branch https://github.com/alist-org/alist /go/src/github.com/alist-org/alist \
+  && goVersion=$(go version | sed 's/go version //') \
+  && buildDate=$(date +'%F %T %z') \
+  && author="Xhofe <i@nn.ci>" \
+  && releaseVersion=$(git describe --abbrev=0 --tags) \
+  && commit=$(git log --pretty=format:"%h" -1) \
+  && webVersion="${BRANCH#v}" \
+  && rm -rf public/dist && mkdir -p public/dist \
+  && cp -a /tmp/webdist/. public/dist/ \
+  && ldflags="\
+     -buildid= \
+     -w -s \
+     -X 'github.com/alist-org/alist/v3/internal/conf.BuiltAt=$(date +'%F %T %z')' \
+     -X 'github.com/alist-org/alist/v3/internal/conf.GoVersion=$goVersion' \
+     -X 'github.com/alist-org/alist/v3/internal/conf.GitAuthor=$author' \
+     -X 'github.com/alist-org/alist/v3/internal/conf.GitCommit=$commit' \
+     -X 'github.com/alist-org/alist/v3/internal/conf.Version=$releaseVersion' \
+     -X 'github.com/alist-org/alist/v3/internal/conf.WebVersion=v$webVersion'" \
+  && go build -v -trimpath -ldflags "--extldflags '-static -fpic' $ldflags" -tags=jsoniter -o alist \
+  && mkdir /release/opt/alist/data -p \
+  && cp alist /release/opt/alist/ \
+  && cp entrypoint.sh /release/ \
+  && upx -1 /release/opt/alist/alist
+
+FROM --platform=$TARGETPLATFORM alpine AS dist
+
+COPY --from=builder /release /
+
+RUN set -ex \
+ && apk update \
+ && apk upgrade --no-cache \
+ && apk add --no-cache bash ca-certificates su-exec tzdata; chmod +x /entrypoint.sh \
+ && rm -rf /var/cache/apk/*
+
+VOLUME /opt/alist/data/
+
+WORKDIR /opt/alist/
+
+ENV TZ=Asia/Shanghai
+ENV PUID=0 PGID=0 UMASK=022
+
+EXPOSE 5244 5245
+
+CMD [ "/entrypoint.sh" ]
