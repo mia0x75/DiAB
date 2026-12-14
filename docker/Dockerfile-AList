@@ -2,15 +2,16 @@
 
 FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 ARG BRANCH
+ARG WEB_VERSION
 RUN apk add --no-cache git \
     && npm install -g pnpm@9.9.0 \
-    && git clone --depth 1 --recursive --branch "${BRANCH#v}" --single-branch https://github.com/alist-org/alist-web /web
+    && git clone --depth 1 --recursive --branch "${WEB_VERSION}" --single-branch https://github.com/alist-org/alist-web /web
 WORKDIR /web
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 WORKDIR /go/src/github.com/alist-org/alist
-ARG TARGETOS TARGETARCH BRANCH
+ARG TARGETOS TARGETARCH BRANCH WEB_VERSION
 ENV CGO_ENABLED=1
 ENV GOOS=$TARGETOS
 ENV GOARCH=$TARGETARCH
@@ -53,7 +54,7 @@ RUN --mount=type=bind,from=frontend,source=/web/dist,target=/tmp/webdist \
   && author="Xhofe <i@nn.ci>" \
   && releaseVersion=$(git describe --abbrev=0 --tags) \
   && commit=$(git log --pretty=format:"%h" -1) \
-  && webVersion="${BRANCH#v}" \
+  && webVersion="${WEB_VERSION}" \
   && rm -rf public/dist && mkdir -p public/dist \
   && cp -a /tmp/webdist/. public/dist/ \
   && ldflags="\

@@ -52,6 +52,7 @@ jobs:
       LATEST_VERSION: ${{ needs.process-dispatch.outputs.version }}
     outputs:
       version: ${{ steps.get-version.outputs.version }}
+      web_version: ${{ steps.get-version.outputs.web_version }}
       commit: ${{ steps.get-version.outputs.commit }}
       build_date: ${{ steps.get-version.outputs.build_date }}
       go_version: ${{ steps.get-version.outputs.go_version }}
@@ -66,6 +67,27 @@ jobs:
         run: |
           GO_VERSION=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 https://go.dev/VERSION?m=text | awk 'NR==1' | sed 's/^go//')
           test -n "$GO_VERSION"
+          WEB_VERSION=$(git ls-remote --tags --refs https://github.com/alist-org/alist-web | python3 -c '
+          import re, sys
+          target = re.fullmatch(r"v?(\d+(?:\.\d+)+)", sys.argv[1])
+          if not target:
+              raise SystemExit(f"invalid AList version: {sys.argv[1]}")
+          target = tuple(map(int, target.group(1).split(".")))
+          candidates = []
+          for line in sys.stdin:
+              tag = line.rstrip().rsplit("\t", 1)[-1].removeprefix("refs/tags/")
+              match = re.fullmatch(r"(\d+(?:\.\d+)+)", tag)
+              if not match:
+                  continue
+              version = tuple(map(int, match.group(1).split(".")))
+              width = max(len(version), len(target))
+              if version + (0,) * (width - len(version)) <= target + (0,) * (width - len(target)):
+                  candidates.append((version, tag))
+          if not candidates:
+              raise SystemExit("no alist-web release tag is compatible with the AList version")
+          print(max(candidates)[1])
+          ' "$LATEST_VERSION")
+          test -n "$WEB_VERSION"
 
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M.%S")
 
@@ -75,6 +97,7 @@ jobs:
 
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
           echo "go_version=$GO_VERSION" >> $GITHUB_OUTPUT
+          echo "web_version=$WEB_VERSION" >> $GITHUB_OUTPUT
           echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
 
@@ -111,6 +134,7 @@ jobs:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
       DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
       VERSION: ${{ needs.check-version.outputs.version }}
+      WEB_VERSION: ${{ needs.check-version.outputs.web_version }}
 
     steps:
       - name: checkout code
@@ -140,6 +164,7 @@ jobs:
           platforms: linux/amd64, linux/arm64
           build-args: |
             BRANCH=${{ env.VERSION }}
+            WEB_VERSION=${{ env.WEB_VERSION }}
             GOAMD64_VERSION=v3
           tags: |
             ${{ env.DOCKERHUB_REPOSITORY }}:latest
@@ -155,6 +180,7 @@ jobs:
           platforms: linux/amd64, linux/arm64
           build-args: |
             BRANCH=${{ env.VERSION }}
+            WEB_VERSION=${{ env.WEB_VERSION }}
             GOAMD64_VERSION=v1
           tags: |
             ${{ env.DOCKERHUB_REPOSITORY }}:latest-compat
@@ -168,6 +194,7 @@ jobs:
       CGO_ENABLED: 1
       BINARY: alist
       VERSION: ${{ needs.check-version.outputs.version }}
+      WEB_VERSION: ${{ needs.check-version.outputs.web_version }}
       GO_VERSION: ${{ needs.check-version.outputs.go_version }}
       BUILD_DATE: ${{ needs.check-version.outputs.build_date }}
       MSG: ${{ needs.check-version.outputs.commit }}
@@ -221,7 +248,7 @@ jobs:
       - name: build frontend from source
         run: |
           npm install -g pnpm@9.9.0
-          git clone --depth 1 --recursive --branch "${VERSION#v}" --single-branch https://github.com/alist-org/alist-web /tmp/alist-web
+          git clone --depth 1 --recursive --branch "${WEB_VERSION}" --single-branch https://github.com/alist-org/alist-web /tmp/alist-web
           cd /tmp/alist-web
           pnpm install --frozen-lockfile
           pnpm build
@@ -236,7 +263,7 @@ jobs:
           buildDate=$(date +'%F %T %z')
           author="Xhofe <i@nn.ci>"
           commit=$(git -C alist-org/alist log --pretty=format:"%h" -1)
-          webVersion="${VERSION#v}"
+          webVersion="${WEB_VERSION}"
           ldflags="\
             -buildid= \
             -w -s \
