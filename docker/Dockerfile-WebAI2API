@@ -1,0 +1,99 @@
+FROM python:3.12-alpine AS builder
+
+ARG BRANCH=main
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    VIRTUAL_ENV=/release/opt/venv \
+    PATH="/release/opt/venv/bin:$PATH"
+
+WORKDIR /release
+
+RUN apk add --no-cache curl build-base libffi-dev openssl-dev ca-certificates
+
+RUN test -n "$BRANCH" \
+    && mkdir -p /release/source \
+    && curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 \
+         "https://codeload.github.com/Amm1rr/WebAI-to-API/tar.gz/$BRANCH" -o /tmp/source.tar.gz \
+    && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /release/source \
+    && rm /tmp/source.tar.gz \
+    && rm -rf /release/source/.git \
+    && rm -rf /release/source/.github \
+    && rm -rf /release/source/assets \
+    && rm -rf /release/source/docs \
+    && rm -rf /release/source/issues \
+    && rm -rf /release/source/openspec \
+    && rm -rf /release/source/tests \
+    && rm -rf /release/source/.dockerignore \
+    && rm -rf /release/source/.env.example \
+    && rm -rf /release/source/.gitignore \
+    && rm -rf /release/source/AGENTS.md \
+    && rm -rf /release/source/Changelog.md \
+    && rm -rf /release/source/Dockerfile \
+    && rm -rf /release/source/LICENSE \
+    && rm -rf /release/source/Makefile \
+    && rm -rf /release/source/README.md \
+    && rm -rf /release/source/config.conf.example \
+    && rm -rf /release/source/docker-compose.override.yml \
+    && rm -rf /release/source/docker-compose.yml \
+    && rm -rf /release/source/install.ps1 \
+    && rm -rf /release/source/install.sh \
+    && rm -rf /release/source/update-linux-macos.sh \
+    && rm -rf /release/source/update-windows.cmd
+
+WORKDIR /release/source
+
+RUN python -m venv "$VIRTUAL_ENV" \
+    && pip install --no-cache-dir --upgrade pip \
+    && grep -v '^playwright==' requirements.txt > /tmp/requirements-alpine.txt \
+    && pip install --no-cache-dir -r /tmp/requirements-alpine.txt \
+    && pip check \
+    && playwright_requirement=$(awk -F ' *;' '/^playwright==/{print $1}' requirements.txt) \
+    && test -n "$playwright_requirement" \
+    && case "$(apk --print-arch)" in \
+         x86_64) platform=manylinux1_x86_64 ;; \
+         aarch64) platform=manylinux2014_aarch64 ;; \
+         *) exit 1 ;; \
+       esac \
+    # Only Python/JS from this wheel are portable; replace its glibc Node with Alpine Node.
+    && pip install --no-cache-dir --no-deps --only-binary=:all: --platform="$platform" \
+         --target="$VIRTUAL_ENV/lib/python3.12/site-packages" "$playwright_requirement" \
+    && ln -sf /usr/bin/node "$VIRTUAL_ENV/lib/python3.12/site-packages/playwright/driver/node" \
+    && test "$(grep -c 'headless=self.headless,' src/app/services/browser/runtime/playwright_runtime.py)" -eq 1 \
+    && sed -i '/headless=self.headless,/a\            executable_path="/usr/bin/chromium",' \
+         src/app/services/browser/runtime/playwright_runtime.py
+
+RUN mv /release/source /release/app
+
+FROM python:3.12-alpine AS dist
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app/src \
+    VIRTUAL_ENV=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    HOME=/home/app \
+    RUNTIME_DIR=/app/runtime \
+    PLAYWRIGHT_HEADLESS=true \
+    PLAYWRIGHT_NODEJS_PATH=/usr/bin/node
+
+WORKDIR /app
+
+RUN apk add --no-cache chromium nodejs ca-certificates font-liberation font-noto-emoji libffi libstdc++ \
+    && addgroup -g 10001 app \
+    && adduser -D -u 10001 -G app -h /home/app -s /sbin/nologin app \
+    && mkdir -p /app/runtime \
+    && chown -R app:app /app /home/app
+
+COPY --from=builder --chown=app:app /release /
+
+USER app
+
+EXPOSE 6969
+
+ENTRYPOINT ["python", "src/run.py"]
+
+CMD ["--host", "0.0.0.0", "--port", "6969"]
