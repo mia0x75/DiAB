@@ -57,7 +57,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("alpine:3", runtime.splitlines()[0])
         self.assertIn('ENTRYPOINT ["/usr/bin/gor"]', runtime)
 
-    def test_alpine_check_allows_binary_exports_but_rejects_non_alpine_images(self):
+    def test_alpine_check_allows_scratch_stages_and_rejects_other_non_alpine_images(self):
         workflow = yaml.safe_load((WORKFLOWS / "test.yml").read_text())
         script = next(
             step["run"] for step in workflow["jobs"]["validate"]["steps"]
@@ -65,6 +65,7 @@ class WorkflowTest(unittest.TestCase):
         )
         for source, success in [
             ((ROOT / "docker/Dockerfile-goreplay").read_text(), True),
+            ((ROOT / "docker/Dockerfile-ecpa-web").read_text(), True),
             ("FROM ubuntu:latest\n", False),
             ("FROM scratch\n", False),
         ]:
