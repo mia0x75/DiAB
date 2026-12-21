@@ -243,6 +243,15 @@
     "version": "v0.38.0"
   },
   {
+    "owner": "router-for-me",
+    "repo": "EasyCLIProxyAPI",
+    "alias": "ecpa-web",
+    "type": 1,
+    "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "replace": "",
+    "version": "v0.3.157"
+  },
+  {
     "owner": "syncthing",
     "repo": "syncthing",
     "alias": "",
