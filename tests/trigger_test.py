@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline regression test for the polling loop in .github/workflows/trigger.yml."""
+import json
 import os
 import re
 from pathlib import Path
@@ -26,6 +27,13 @@ def release_script():
 
 
 def main():
+    roadrunner = next(
+        repo for repo in json.loads(REPOS.read_text())
+        if repo["owner"] == "roadrunner-server" and repo["repo"] == "roadrunner"
+    )
+    major, minor, patch = map(int, roadrunner["version"][1:].split("."))
+    newer_roadrunner_version = f"v{major}.{minor}.{patch + 1}"
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / ".github/workflows").mkdir(parents=True)
@@ -62,7 +70,8 @@ def main():
         # RoadRunner's old date-based tags are not release versions anymore.
         assert run(update="roadrunner-server/roadrunner",
                    value="v2025.1.15") == {}, "date-based RoadRunner tags must be ignored"
-        result = run(update="roadrunner-server/roadrunner", value="v3.0.0")
+        result = run(update="roadrunner-server/roadrunner",
+                     value=newer_roadrunner_version)
         assert result["eventType"] == "Auto Build roadrunner", result
         # A failed upstream query must not hide later updates.
         result = run(fail="dolthub/dolt", update="hexojs/hexo-cli",
