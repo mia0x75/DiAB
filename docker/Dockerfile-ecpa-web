@@ -9,6 +9,7 @@ FROM oven/bun:1.3.14-alpine AS frontend-builder
 WORKDIR /src
 COPY --from=source /src/package.json /src/bun.lock /src/index.html /src/vite.config.js /src/tsconfig.json ./
 COPY --from=source /src/src ./src
+COPY --from=source /src/docs/themes/custom-theme.example.json ./docs/themes/custom-theme.example.json
 RUN bun install --frozen-lockfile && bun run build
 
 FROM rust:alpine AS rust-builder
