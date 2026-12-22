@@ -1,0 +1,26 @@
+FROM node:22-alpine
+ARG BRANCH
+
+RUN apk add --no-cache git openssh-client \
+  && npm install -g "hexo-cli@${BRANCH#v}"
+
+ENV GIT_USER="Joe Bloggs" \
+    GIT_EMAIL="joe@bloggs.com"
+
+WORKDIR /app
+EXPOSE 4000
+
+CMD \
+  if [ ! "$(ls -A /app)" ]; then \
+    echo "***** App directory is empty, initialising Hexo *****" && \
+    hexo init && \
+    npm install; \
+  fi; \
+  if [ -f /app/requirements.txt ]; then \
+    echo "***** Installing npm requirements *****" && \
+    xargs npm install --prefer-offline --save < /app/requirements.txt; \
+  fi; \
+  echo "***** Configuring git, user = ${GIT_USER}, email = ${GIT_EMAIL} *****" && \
+  git config --global user.email "${GIT_EMAIL}" && \
+  git config --global user.name "${GIT_USER}" && \
+  hexo server -d -p 4000
