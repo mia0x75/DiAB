@@ -1,0 +1,9 @@
+diff --git a/src/pages/ApiAccessPage.tsx b/src/pages/ApiAccessPage.tsx
+--- a/src/pages/ApiAccessPage.tsx
++++ b/src/pages/ApiAccessPage.tsx
+@@ -28,3 +28,2 @@
+ import { AdvancedSettingsGroup } from '../components/api-access/AdvancedSettingsGroup';
+-import { ProviderSponsorSection } from '../components/api-access/ProviderSponsorSection';
+ import { getCurrentLocale, translate, useI18n } from '../i18n';
+@@ -922 +921,0 @@
+-      <ProviderSponsorSection />
