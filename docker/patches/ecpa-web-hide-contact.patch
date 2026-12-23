@@ -1,0 +1,33 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index c8a96b6..ba5dfdc 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -4 +3,0 @@ import {
+-  openExternalUrl,
+@@ -38 +36,0 @@ import {
+-  MessageCircle,
+@@ -117,2 +114,0 @@ const ServerPathPickerHost = lazy(() => import('./components/ServerPathPickerModal').then((m) => ({ default: m.ServerPathPickerHost })));
+-const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
+-const DISCORD_SERVER_URL = 'https://discord.gg/PxvX4D9kgs';
+@@ -857,10 +852,0 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
+-  const openContact = async () => {
+-    try {
+-      await openExternalUrl({
+-        url: locale === 'zh-CN' ? QQ_CONTACT_URL : DISCORD_SERVER_URL,
+-      });
+-    } catch (error) {
+-      console.error('Failed to open the contact link', error);
+-    }
+-  };
+-
+@@ -1381,10 +1366,0 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
+-                <button
+-                  type="button"
+-                  className="sidebar-link sidebar-contact"
+-                  title={isRailMode ? undefined : t('app.contact.title')}
+-                  onClick={() => void openContact()}
+-                  {...railTooltipHandlers('footer-contact', t('app.contact.label'))}
+-                >
+-                  <MessageCircle size={14} strokeWidth={1.75} aria-hidden="true" />
+-                  <span>{t('app.contact.label')}</span>
+-                </button>
