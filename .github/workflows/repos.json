@@ -249,7 +249,7 @@
     "type": 1,
     "test": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "replace": "",
-    "version": "v0.3.158"
+    "version": "v0.0.0"
   },
   {
     "owner": "syncthing",
