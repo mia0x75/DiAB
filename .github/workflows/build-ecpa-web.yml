@@ -66,27 +66,91 @@ jobs:
 
   build-binary:
     needs: [check-version, create-release]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
+      RUST_TARGET: ${{ matrix.target }}
+      RUSTFLAGS: -Ctarget-feature=+crt-static
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_LTO: "true"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+      CC: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
       - name: checkout DiAB
         uses: actions/checkout@v7
 
-      - name: set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: checkout upstream
+        uses: actions/checkout@v7
+        with:
+          repository: router-for-me/EasyCLIProxyAPI
+          ref: ${{ env.VERSION }}
+          path: source
+
+      - name: set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: prepare native build
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils musl-tools pkg-config
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$RUST_TARGET"
+          patch -d source -p1 < docker/patches/ecpa-web-musl-renameat2.patch
+          patch -d source -p1 < docker/patches/ecpa-web-hide-contact.patch
+          patch -d source -p1 < docker/patches/ecpa-web-hide-sponsors.patch
+
+      - name: build frontend from source
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run tsc
+          node node_modules/vite/bin/vite.js build
 
       - name: build standalone binary
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/${{ env.DOCKER_FILE }}
-          target: binary
-          platforms: linux/amd64
-          build-args: BRANCH=${{ env.VERSION }}
-          outputs: type=local,dest=./release
+        working-directory: source
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path src-tauri/Cargo.toml -p ecpa-web --release --target "$RUST_TARGET"
+          install -D -m 0755 "src-tauri/target/$RUST_TARGET/release/ecpa-web" ../release/ecpa-web
+          readelf -h ../release/ecpa-web
+          dynamic=$(readelf -d ../release/ecpa-web)
+          if grep -q '(NEEDED)' <<< "$dynamic"; then
+            echo 'ecpa-web has unexpected shared-library dependencies' >&2
+            exit 1
+          fi
 
       - name: upload ecpa-web binary
+        uses: svenstaro/upload-release-action@v2
+        with:
+          file: ./release/ecpa-web
+          asset_name: ecpa-web-linux-${{ matrix.arch }}
+          tag: ${{ env.APP_NAME }}-${{ env.VERSION }}
+          overwrite: true
+
+      - name: upload legacy amd64 asset
+        if: matrix.arch == 'amd64'
         uses: svenstaro/upload-release-action@v2
         with:
           file: ./release/ecpa-web
@@ -121,8 +185,7 @@ jobs:
           push: true
           file: docker/${{ env.DOCKER_FILE }}
           target: runtime
-          # Dockerfile-ecpa-web currently builds an x86_64-only musl binary.
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           build-args: BRANCH=${{ env.VERSION }}
           tags: |
             ${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_REPO }}:latest

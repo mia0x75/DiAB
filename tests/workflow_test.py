@@ -21,28 +21,79 @@ def render(text, values):
 
 
 class WorkflowTest(unittest.TestCase):
-    def test_ecpa_web_image_platform_matches_its_x86_64_rust_target(self):
+    def test_ecpa_web_sponsor_patch_removes_import_and_render(self):
+        patch = ROOT / "docker/patches/ecpa-web-hide-sponsors.patch"
+        self.assertTrue(patch.is_file())
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "src/pages/ApiAccessPage.tsx"
+            page.parent.mkdir(parents=True)
+            page.write_text(
+                "import { AdvancedSettingsGroup } from '../components/api-access/AdvancedSettingsGroup';\n"
+                "import { ProviderSponsorSection } from '../components/api-access/ProviderSponsorSection';\n"
+                "import { getCurrentLocale, translate, useI18n } from '../i18n';\n"
+                "\n      <ProviderSponsorSection />\n\n"
+            )
+            result = subprocess.run(["patch", "-d", directory, "-p1", "-i", str(patch)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("ProviderSponsorSection", page.read_text())
+            self.assertIn("AdvancedSettingsGroup", page.read_text())
+        workflow = yaml.safe_load((WORKFLOWS / "build-ecpa-web.yml").read_text())
+        scripts = "\n".join(step.get("run", "") for step in workflow["jobs"]["build-binary"]["steps"])
+        self.assertIn("< docker/patches/ecpa-web-hide-sponsors.patch", scripts)
+        dockerfile = (ROOT / "docker/Dockerfile-ecpa-web").read_text()
+        self.assertIn("COPY docker/patches/ecpa-web-hide-sponsors.patch", dockerfile)
+        self.assertIn("patch -d /src -p1 < /tmp/ecpa-web-hide-sponsors.patch", dockerfile)
+
+    def test_ecpa_web_builds_native_release_binaries_for_both_architectures(self):
+        workflow = yaml.safe_load((WORKFLOWS / "build-ecpa-web.yml").read_text())
+        job = workflow["jobs"]["build-binary"]
+        self.assertEqual(job["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(job["strategy"]["matrix"]["include"], [
+            {"arch": "amd64", "runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-musl"},
+            {"arch": "arm64", "runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-musl"},
+        ])
+        self.assertFalse(any(step.get("uses", "").startswith("docker/") for step in job["steps"]))
+        scripts = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("cargo build --locked", scripts)
+        self.assertIn("bun install --frozen-lockfile", scripts)
+        self.assertIn("ecpa-web-musl-renameat2.patch", scripts)
+        self.assertIn("ecpa-web-hide-contact.patch", scripts)
+        self.assertIn('readelf -d', scripts)
+        self.assertNotIn("docker build", scripts)
+        upload = next(step for step in job["steps"] if step.get("name") == "upload ecpa-web binary")
+        self.assertEqual(upload["with"]["asset_name"], "ecpa-web-linux-${{ matrix.arch }}")
+
+    def test_ecpa_web_image_platform_matches_its_rust_and_core_targets(self):
         workflow = yaml.safe_load((WORKFLOWS / "build-ecpa-web.yml").read_text())
         jobs = workflow["jobs"]
-        binary_build = next(
-            step for step in jobs["build-binary"]["steps"]
-            if step.get("name") == "build standalone binary"
-        )
         image_build = next(
             step for step in jobs["build-docker-image"]["steps"]
             if step.get("name") == "build and push image"
         )
         dockerfile = (ROOT / "docker/Dockerfile-ecpa-web").read_text()
 
-        self.assertEqual(binary_build["with"]["platforms"], "linux/amd64")
-        self.assertEqual(image_build["with"]["platforms"], "linux/amd64")
+        self.assertEqual(image_build["with"]["platforms"], "linux/amd64,linux/arm64")
         self.assertEqual(image_build["with"]["target"], "runtime")
-        self.assertIn("--target x86_64-unknown-linux-musl", dockerfile)
+        selections = re.findall(r'case "\$TARGETARCH" in.*?esac', dockerfile, re.S)
+        self.assertEqual(len(selections), 2)
+        for arch, core, expected in [("amd64", "amd64", "x86_64-unknown-linux-musl"),
+                                     ("arm64", "aarch64", "aarch64-unknown-linux-musl")]:
+            with self.subTest(arch=arch):
+                script = "\n".join(selections).replace("\\\n", "\n") + '\nprintf "%s %s" "$core_arch" "$target"'
+                result = subprocess.run(["sh", "-ec", script], env={**os.environ, "TARGETARCH": arch},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{core} {expected}")
+        for selection in selections:
+            result = subprocess.run(["sh", "-ec", selection.replace("\\\n", "\n")],
+                                    env={**os.environ, "TARGETARCH": "386"}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
         runtime = dockerfile.split("\nFROM alpine:latest AS runtime\n", 1)[1]
         self.assertIn("/app/ecpa-web", runtime)
         self.assertIn("chmod 1777 /tmp", runtime)
         self.assertIn('ENTRYPOINT ["/app/ecpa-web"]', runtime)
-        self.assertIn("CLIProxyAPI_${version}_linux_amd64.tar.gz", dockerfile)
+        self.assertIn("CLIProxyAPI_${version}_linux_${core_arch}.tar.gz", dockerfile)
         self.assertIn("/src/cpa-core/checksums.txt", dockerfile)
         self.assertIn("test " + '"${actual}" = "${expected}"', dockerfile)
         self.assertIn("COPY --from=source /src/cpa-core /app/cpa-core", runtime)
