@@ -1,0 +1,58 @@
+name: "Auto Build Paperly"
+
+env:
+  DOCKER_REPO: "paperly"
+  DOCKER_FILE: "Dockerfile-Paperly"
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: diab-build-${{ github.workflow }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build-docker-image:
+    runs-on: ubuntu-latest
+    name: "build docker image"
+    env:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+
+    steps:
+      - name: checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: set up docker buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: login to dockerhub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKER_USERNAME }}
+          password: ${{ env.DOCKER_PASSWORD }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKERHUB_REPOSITORY: ${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_REPO }}
+          VERSION: "v1.0.0"
+        with:
+          push: true
+          file: docker/${{ env.DOCKER_FILE }}
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            SHA256_AMD64=3b3cca44016f1b53d9c6762ef7e50f5802fd812d5e20d0da7bd330c05bf9e6e7
+            SHA256_ARM64=114156a7b72b61d49e92cb3e9db277f6ba4a8aefe1d291ec46e6fc4c76b69cd3
+          tags: |
+            ${{ env.DOCKERHUB_REPOSITORY }}:latest
+            ${{ env.DOCKERHUB_REPOSITORY }}:${{ env.VERSION }}
