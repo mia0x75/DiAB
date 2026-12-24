@@ -1,0 +1,15 @@
+services:
+  ecpa-web:
+    image: handei/ecpa-web:latest
+    platform: linux/amd64
+    entrypoint: ["/app/ecpa-web"]
+    working_dir: /data
+    ports:
+      - "9317:9317"
+    environment:
+      ECPA_WEB_HOST: 0.0.0.0
+      ECPA_WEB_PORT: 9317
+      ECPA_DATA_DIR: /data
+    volumes:
+      - ./data:/data:Z
+    restart: unless-stopped
