@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1.7
+
+FROM alpine:3.22 AS source
+ARG BRANCH
+ARG TARGETARCH
+COPY docker/patches/ecpa-web-musl-renameat2.patch /tmp/ecpa-web-musl-renameat2.patch
+COPY docker/patches/ecpa-web-hide-contact.patch /tmp/ecpa-web-hide-contact.patch
+COPY docker/patches/ecpa-web-hide-sponsors.patch /tmp/ecpa-web-hide-sponsors.patch
+RUN apk add --no-cache git patch \
+    && git clone --depth 1 --branch "${BRANCH}" https://github.com/router-for-me/EasyCLIProxyAPI.git /src \
+    && patch -d /src -p1 < /tmp/ecpa-web-musl-renameat2.patch \
+    && patch -d /src -p1 < /tmp/ecpa-web-hide-contact.patch \
+    && patch -d /src -p1 < /tmp/ecpa-web-hide-sponsors.patch \
+    && version="$(tr -d '\r\n' < /src/core-version.txt)" \
+    && case "$TARGETARCH" in \
+         amd64) core_arch=amd64 ;; \
+         arm64) core_arch=aarch64 ;; \
+         *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+       esac \
+    && asset="CLIProxyAPI_${version}_linux_${core_arch}.tar.gz" \
+    && mkdir -p /src/cpa-core \
+    && wget -q -O "/src/cpa-core/${asset}" "https://github.com/router-for-me/CLIProxyAPI/releases/download/v${version}/${asset}" \
+    && wget -q -O /src/cpa-core/checksums.txt "https://github.com/router-for-me/CLIProxyAPI/releases/download/v${version}/checksums.txt" \
+    && expected="$(awk -v asset="${asset}" '$2 == asset || $2 == "*" asset { print tolower($1); exit }' /src/cpa-core/checksums.txt)" \
+    && actual="$(sha256sum "/src/cpa-core/${asset}" | awk '{ print tolower($1) }')" \
+    && test -n "${expected}" \
+    && test "${actual}" = "${expected}"
+
+FROM oven/bun:1.3.14-alpine AS frontend-builder
+RUN apk add --no-cache nodejs
+WORKDIR /src
+COPY --from=source /src/package.json /src/bun.lock /src/index.html /src/vite.config.js /src/tsconfig.json ./
+COPY --from=source /src/src ./src
+COPY --from=source /src/docs/themes/custom-theme.example.json ./docs/themes/custom-theme.example.json
+RUN bun install --frozen-lockfile && bun run tsc && node node_modules/vite/bin/vite.js build
+
+FROM rust:bookworm AS rust-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends binutils ca-certificates musl-tools pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+WORKDIR /src
+COPY --from=source /src ./
+COPY --from=frontend-builder /src/dist ./dist
+ENV CC=musl-gcc \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+    RUSTFLAGS=-Ctarget-feature=+crt-static \
+    CARGO_PROFILE_RELEASE_STRIP=symbols \
+    CARGO_PROFILE_RELEASE_LTO=true \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+RUN case "$TARGETARCH" in \
+      amd64) target=x86_64-unknown-linux-musl ;; \
+      arm64) target=aarch64-unknown-linux-musl ;; \
+      *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && rustup target add "$target" \
+    && cargo build --locked --manifest-path src-tauri/Cargo.toml -p ecpa-web --release --target "$target" \
+    && install -D -m 0755 "src-tauri/target/$target/release/ecpa-web" /out/ecpa-web \
+    && if readelf -d /out/ecpa-web | grep -q '(NEEDED)'; then \
+       echo 'ecpa-web has unexpected shared-library dependencies' >&2; exit 1; fi
+
+FROM alpine:latest AS runtime
+RUN apk add --no-cache ca-certificates gcompat \
+    && mkdir -p /app /data /tmp \
+    && chmod 1777 /tmp
+COPY --from=rust-builder /out/ecpa-web /app/ecpa-web
+COPY --from=source /src/core-version.txt /app/core-version.txt
+COPY --from=source /src/cpa-core /app/cpa-core
+WORKDIR /data
+ENV ECPA_DATA_DIR=/data \
+    ECPA_WEB_HOST=0.0.0.0 \
+    ECPA_WEB_PORT=9317
+VOLUME ["/data"]
+EXPOSE 9317 8317
+ENTRYPOINT ["/app/ecpa-web"]
+
+FROM scratch AS binary
+COPY --from=rust-builder /out/ecpa-web /ecpa-web
