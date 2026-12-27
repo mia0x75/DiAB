@@ -1,0 +1,10 @@
+diff --git a/src-tauri/crates/ecpa-core/src/plugins/local_install.rs b/src-tauri/crates/ecpa-core/src/plugins/local_install.rs
+--- a/src-tauri/crates/ecpa-core/src/plugins/local_install.rs
++++ b/src-tauri/crates/ecpa-core/src/plugins/local_install.rs
+@@ -45,7 +45,7 @@ fn publish_plugin(source: &Path, target: &Path) -> std::io::Result<()> {
+         let (src, dst) = (std::ffi::CString::new(source.as_os_str().as_bytes())?, std::ffi::CString::new(target.as_os_str().as_bytes())?);
+         #[cfg(target_os = "linux")]
+-        let res = unsafe { libc::renameat2(libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE) };
++        let res = unsafe { libc::syscall(libc::SYS_renameat2 as libc::c_long, libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE) as libc::c_int };
+         #[cfg(target_os = "macos")]
+         let res = unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) };

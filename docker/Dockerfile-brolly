@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+
+# Checkout once on the build platform; the frontend build and the CGO build
+# both consume it.
+FROM --platform=$BUILDPLATFORM alpine:3 AS source
+ARG BRANCH
+RUN apk add --no-cache git \
+    && git clone --depth 1 --branch "$BRANCH" --single-branch https://github.com/mia0x75/brolly /src
+
+# Next.js static export; arch-independent, so build it on the build platform.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.2-alpine AS frontend
+WORKDIR /frontend
+COPY --from=source /src/frontend/package.json /src/frontend/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY --from=source /src/frontend ./
+RUN bun run build
+
+# The SQLite driver needs CGO, so build on the target platform.
+FROM --platform=$TARGETPLATFORM golang:alpine AS builder
+ARG BRANCH
+ARG TARGETARCH
+ENV CGO_ENABLED=1 \
+    GO_SKIP_GENERATE=1 \
+    GO_SKIP_DASHBOARD=1 \
+    GO_BUILD_FLAGS="-tags netgo,osusergo,sqlite_omit_load_extension -v -trimpath"
+RUN apk add --no-cache build-base make coreutils
+WORKDIR /src
+COPY --from=source /src ./
+COPY --from=frontend /frontend/out/ ./web/dashboard/
+RUN VERSION="${BRANCH}" \
+    BUILD_TIME="$(date --iso-8601=seconds)" \
+    GOARCH="${TARGETARCH}" \
+    make build BIN_OUT_DIR=/bin EXTRA_LD_FLAGS="-linkmode external -extldflags -static"
+
+FROM --platform=$TARGETPLATFORM alpine:3
+
+RUN apk add --no-cache ca-certificates libcap \
+    && adduser -D -u 100 -G users -h /app -s /sbin/nologin brolly \
+    && mkdir -p /app/cache /logs /tmp \
+    && chown -R 100:100 /app /logs /tmp
+
+WORKDIR /app
+
+COPY --from=builder --chown=100:100 /bin/brolly /app/brolly
+RUN setcap cap_net_bind_service=+p /app/brolly
+
+USER 100
+
+ENV BROLLY_CONFIG_FILE=/app/config.yml
+ENTRYPOINT ["/app/brolly"]
+HEALTHCHECK --start-period=1m --timeout=3s CMD ["/app/brolly", "healthcheck"]

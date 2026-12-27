@@ -1,0 +1,119 @@
+name: "trigger"
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */4 * * *'
+
+concurrency:
+  group: diab-trigger
+  cancel-in-progress: false
+
+jobs:
+  check-repos:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+
+      - name: check for new releases
+        id: check-releases
+        run: |
+          set -eo pipefail
+
+          repos=$(jq -c '.[]' .github/workflows/repos.json)
+
+          while IFS= read -r repo; do
+            owner=$(jq -r '.owner' <<< "$repo")
+            name=$(jq -r '.repo' <<< "$repo")
+            alias=$(jq -r '.alias' <<< "$repo")
+            test=$(jq -r '.test' <<< "$repo")
+            replace=$(jq -r '.replace' <<< "$repo")
+            type=$(jq -r '.type' <<< "$repo")
+            current=$(jq -r '.version' <<< "$repo")
+            latest=""
+
+            case "$type" in
+              1) endpoint="repos/${owner}/${name}/releases?per_page=10&page=1"; key_name="tag_name" ;;
+              2) endpoint="repos/${owner}/${name}/tags?per_page=10&page=1"; key_name="name" ;;
+              3) endpoint="repos/${owner}/${name}/commits?per_page=2"; key_name="sha" ;;
+              *) echo "[ERROR] unknown type: $type" >&2; exit 1 ;;
+            esac
+
+            if ! list=$(gh api "$endpoint" --jq ".[] | .${key_name}"); then
+              echo "[WARN] 查询失败，跳过：${owner}/${name}" >&2
+              continue
+            fi
+
+            if [ -n "$test" ]; then
+              while IFS= read -r element; do
+                echo "[INFO] 发现：${owner}/${name} ${element}"
+                if echo "$element" | grep -Eq "$test"; then
+                  if [ -z "$latest" ] || [ "$(printf "%s\n%s" "$element" "$latest" | sort -V | tail -n1)" = "$element" ]; then
+                    latest=$element
+                  fi
+                fi
+              done <<< "$list"
+            else
+              latest=$(grep -vm1 -- '-' <<< "$list" || true)
+            fi
+
+            if [ -n "$replace" ]; then
+              latest=$(printf '%s' "$latest" | sed "$replace")
+            fi
+
+            # Commits are hashes, not versions: sort -V would miss about half of new commits.
+            if [ "$type" = "3" ]; then
+              latest=$(printf '%s' "$latest" | head -c 7)
+            fi
+
+            echo -e "url:             $endpoint\nrepo:            $owner/$name\ntype:            $type\ncurrent version: $current\nlatest version:  $latest\n--------------------------------------------------------------------------------"
+
+            if [ -z "$latest" ]; then
+              continue
+            fi
+
+            if [ "$latest" != "$current" ] && { [ "$type" = "3" ] || [ "$(printf "%s\n%s" "$current" "$latest" | sort -V | tail -n1)" = "$latest" ]; }; then
+              echo "owner=${owner}" >> $GITHUB_OUTPUT
+              echo "repo=${name}" >> $GITHUB_OUTPUT
+              echo "alias=${alias}" >> $GITHUB_OUTPUT
+              echo "latest=${latest}" >> $GITHUB_OUTPUT
+              echo "current=${current}" >> $GITHUB_OUTPUT
+              if [ -n "$alias" ]; then
+                eventType="Auto Build ${alias}"
+              else
+                eventType="Auto Build ${name}"
+              fi
+              echo "eventType=${eventType}" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+          done <<< "$repos"
+
+      - name: trigger build
+        if: steps.check-releases.outputs.owner != ''
+        uses: peter-evans/repository-dispatch@v4
+        with:
+          token: ${{ secrets.PAT }}
+          event-type: "${{ steps.check-releases.outputs.eventType }}"
+          client-payload: >
+            {
+              "owner": "${{ steps.check-releases.outputs.owner }}",
+              "repo": "${{ steps.check-releases.outputs.repo }}",
+              "version": "${{ steps.check-releases.outputs.latest }}"
+            }
+
+  housekeep:
+    needs: check-repos
+    runs-on: ubuntu-latest
+    steps:
+      - name: delete old workflow runs
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ secrets.PAT }}
+          repository: ${{ github.repository }}
+          delete_workflow_pattern: "trigger"
+          retain_days: 2
+          keep_minimum_runs: 12
+          delete_run_by_conclusion_pattern: "cancelled, skipped, success"
