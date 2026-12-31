@@ -1,0 +1,36 @@
+ARG GOVERSION=1.27.4
+
+FROM --platform=$TARGETPLATFORM golang:${GOVERSION}-alpine AS builder
+ARG TARGETOS TARGETARCH BRANCH
+ARG GOAMD64_VERSION=v1
+ARG BUILD_TIME="unknown"
+ENV CGO_ENABLED=0
+ENV GOOS=$TARGETOS
+ENV GOARCH=$TARGETARCH
+ENV GOAMD64=$GOAMD64_VERSION
+
+WORKDIR /src
+RUN set -ex \
+  && apk add --no-cache git \
+  && git clone -b "$BRANCH" --single-branch https://github.com/roadrunner-server/roadrunner . \
+  && LDFLAGS="-s -w -X github.com/roadrunner-server/roadrunner/v3/internal/meta.version=${BRANCH} -X github.com/roadrunner-server/roadrunner/v3/internal/meta.buildTime=${BUILD_TIME}" \
+  && go build -trimpath -ldflags "$LDFLAGS" -o /rr ./cmd/rr \
+  && /rr -v
+
+FROM --platform=$TARGETPLATFORM alpine:3
+ARG BUILD_TIME="unknown"
+LABEL org.opencontainers.image.title="roadrunner" \
+      org.opencontainers.image.description="High-performance PHP application server and process manager written in Go and powered with plugins" \
+      org.opencontainers.image.url="https://roadrunner.dev" \
+      org.opencontainers.image.source="https://github.com/roadrunner-server/roadrunner" \
+      org.opencontainers.image.vendor="SpiralScout" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.created="$BUILD_TIME"
+
+RUN apk add --no-cache ca-certificates openssl
+
+COPY --from=builder /rr /usr/bin/rr
+COPY --from=builder /src/.rr.yaml /etc/rr.yaml
+
+EXPOSE 6001/tcp 8080/tcp 2112/tcp 2114/tcp
+ENTRYPOINT ["/usr/bin/rr"]
