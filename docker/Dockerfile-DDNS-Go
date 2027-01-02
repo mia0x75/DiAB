@@ -11,7 +11,7 @@ RUN set -ex \
   && echo "http://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories \
   && apk update \
   && apk upgrade \
-  && apk add git build-base make tzdata upx \
+  && apk add git build-base make tzdata upx npm \
   && git clone -b $BRANCH --single-branch https://github.com/jeessy2/ddns-go /go/src/github.com/jeessy2/ddns-go \
   && make clean build \
   && upx -1 /go/src/github.com/jeessy2/ddns-go/ddns-go \
